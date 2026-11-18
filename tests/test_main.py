@@ -992,6 +992,7 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
 
     def test_category_menu_paginates_without_truncating_admin_actions(self):
         commands = main.ACTION_COMMANDS_BY_CATEGORY["admin"]
+        self.assertEqual(main.CATEGORY_PAGE_SIZE, 25)
         page_count = (
             len(commands) + main.CATEGORY_PAGE_SIZE - 1
         ) // main.CATEGORY_PAGE_SIZE
@@ -1010,7 +1011,7 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(isinstance(item, main.discord.ui.Button) for item in admin_view.children))
         self.assertEqual(
             len(admin_view.children[0].options),
-            min(len(commands), main.CATEGORY_PAGE_SIZE),
+            25,
         )
 
     async def test_all_public_command_replies_use_the_saved_language(self):

@@ -30,7 +30,7 @@ pool: asyncpg.Pool
 ADMIN_DESCRIPTION_PREFIX = "Admin only · "
 BANK_GOLD = 0xD7B43B
 MESSAGE_CHUNK_LIMIT = 1800
-CATEGORY_PAGE_SIZE = 12
+CATEGORY_PAGE_SIZE = 25
 HELP_PAGE_SIZE = 12
 COMMAND_CATEGORIES = (
     ("profile", "Accounts, balances, tier, history, and settings"),
@@ -2223,9 +2223,9 @@ def build_category_page_embed(
         color=BANK_GOLD,
     )
     embed.set_footer(
-        text=f"Page {page + 1} of {page_count}"
+        text=f"{len(commands)} actions · Page {page + 1} of {page_count}"
         if language == "en"
-        else f"{page + 1}/{page_count} 페이지"
+        else f"기능 {len(commands)}개 · {page + 1}/{page_count} 페이지"
     )
     return embed
 
