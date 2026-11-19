@@ -49,7 +49,7 @@ export const currencies = pgTable(
       .default("1"),
     depositRate: numeric("deposit_rate", { precision: 8, scale: 4 })
       .notNull()
-      .default("0"),
+      .default("0.2"),
     loanRate: numeric("loan_rate", { precision: 8, scale: 4 })
       .notNull()
       .default("0"),
@@ -156,6 +156,7 @@ export const loans = pgTable(
 
 export const tierSettings = pgTable("bank_tier_settings", {
   guildId: text("guild_id").primaryKey(),
+  vipLoungeChannelId: text("vip_lounge_channel_id"),
   platinumLoanBonus: numeric("platinum_loan_bonus", {
     precision: 24,
     scale: 0,
@@ -167,7 +168,7 @@ export const tierSettings = pgTable("bank_tier_settings", {
     scale: 4,
   })
     .notNull()
-    .default("0"),
+    .default("0.05"),
   bronzeStorageLimit: integer("bronze_storage_limit").notNull().default(0),
   silverStorageLimit: integer("silver_storage_limit").notNull().default(0),
   goldStorageLimit: integer("gold_storage_limit").notNull().default(0),
@@ -220,6 +221,57 @@ export const tierSettingHistory = pgTable(
     index("bank_tier_setting_history_guild_created_idx").on(
       table.guildId,
       table.createdAt,
+    ),
+  ],
+);
+
+export const tierMemberProgress = pgTable(
+  "bank_tier_member_progress",
+  {
+    guildId: text("guild_id").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    characterLevel: integer("character_level").notNull().default(0),
+    leaderboardLevel: integer("leaderboard_level").notNull().default(0),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("bank_tier_member_progress_guild_user_uq").on(
+      table.guildId,
+      table.discordUserId,
+    ),
+  ],
+);
+
+export const tierCommandUsage = pgTable(
+  "bank_tier_command_usage",
+  {
+    guildId: text("guild_id").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    commandKey: text("command_key").notNull(),
+    firstUsedAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("bank_tier_command_usage_guild_user_key_uq").on(
+      table.guildId,
+      table.discordUserId,
+      table.commandKey,
+    ),
+  ],
+);
+
+export const guildLeaderGoldGrants = pgTable(
+  "bank_guild_leader_gold_grants",
+  {
+    guildId: text("guild_id").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    grantedBy: text("granted_by").notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("bank_guild_leader_gold_grants_guild_user_uq").on(
+      table.guildId,
+      table.discordUserId,
     ),
   ],
 );
@@ -298,6 +350,16 @@ export const bankItemRequests = pgTable(
     quantity: integer("quantity").notNull(),
     note: text("note").notNull().default(""),
     status: text("status").notNull().default("pending"),
+    requestedTier: text("requested_tier").notNull().default("bronze"),
+    purchaseCost: numeric("purchase_cost", { precision: 24, scale: 0 })
+      .notNull()
+      .default("0"),
+    serviceFee: numeric("service_fee", { precision: 24, scale: 0 })
+      .notNull()
+      .default("0"),
+    totalCost: numeric("total_cost", { precision: 24, scale: 0 })
+      .notNull()
+      .default("0"),
     reviewNote: text("review_note").notNull().default(""),
     reviewedBy: text("reviewed_by"),
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }),

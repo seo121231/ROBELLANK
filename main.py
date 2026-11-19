@@ -72,9 +72,14 @@ COMMAND_DESCRIPTION_KO = {
     "admin storage": "은행 보관 아이템 관리",
     "admin requests": "은행 아이템 의뢰 관리",
     "admin market relist": "상장 폐지된 종목을 기존 기록과 함께 다시 상장합니다",
+    "admin tier-level": "관리자가 확인한 캐릭터·리더보드 레벨을 등록합니다",
+    "admin lounge-channel": "VIP 전용 라운지 채널을 설정합니다",
+    "profile guild-gold": "동맹 길드장: 골드 미만 사용자 2명을 골드로 승급합니다",
+    "profile lounge": "VIP 전용 라운지 채널을 엽니다",
 }
 PARAMETER_LABELS_KO = {
     "activity": "활동",
+    "character_level": "캐릭터 레벨",
     "adjustment": "조정 항목",
     "amount": "금액",
     "channel": "채널",
@@ -97,6 +102,7 @@ PARAMETER_LABELS_KO = {
     "limit_price": "지정가",
     "loan_id": "대출 번호",
     "loan_rate": "대출 이율",
+    "leaderboard_level": "리더보드 레벨",
     "membership": "회원",
     "name": "이름",
     "note": "메모",
@@ -116,11 +122,14 @@ PARAMETER_LABELS_KO = {
     "title": "제목",
     "to": "받을 재화",
     "user": "사용자",
+    "user_one": "첫 번째 사용자",
+    "user_two": "두 번째 사용자",
     "value": "값",
     "verified_value": "확인된 가치",
 }
 PARAMETER_DESCRIPTIONS_KO = {
     "activity": "활동 점수 (0~6)",
+    "character_level": "관리자가 확인한 캐릭터 레벨",
     "adjustment": "신용점수 조정 사유",
     "amount": "처리할 금액",
     "channel": "공지 채널을 선택하세요",
@@ -143,6 +152,7 @@ PARAMETER_DESCRIPTIONS_KO = {
     "limit_price": "주당 지정가",
     "loan_id": "대출 번호",
     "loan_rate": "일일 대출 이율 (%)",
+    "leaderboard_level": "관리자가 확인한 리더보드 봇 레벨",
     "membership": "회원 점수 (0~5)",
     "name": "재화 또는 종목 이름",
     "note": "추가 메모",
@@ -162,6 +172,8 @@ PARAMETER_DESCRIPTIONS_KO = {
     "title": "제목",
     "to": "받을 재화",
     "user": "대상 사용자를 선택하세요",
+    "user_one": "골드로 승급할 첫 번째 사용자",
+    "user_two": "골드로 승급할 두 번째 사용자",
     "value": "값",
     "verified_value": "게임에서 확인한 담보 가치",
 }
@@ -406,6 +418,25 @@ TIER_ORDER = {key: rank for key, _, rank, _ in TIERS}
 TIER_NAME = {key: label for key, label, _, _ in TIERS}
 TIER_ROLE = {key: role_id for key, _, _, role_id in TIERS}
 TIER_ROLE_BY_ID = {role_id: key for key, role_id in TIER_ROLE.items()}
+TIER_REQUIREMENTS = {
+    "silver": {"character_level": 50, "leaderboard_level": 25, "credit_score": 40},
+    "gold": {"character_level": 80, "leaderboard_level": 50, "credit_score": 50},
+    "platinum": {
+        "character_level": 150,
+        "leaderboard_level": 85,
+        "credit_score": 60,
+        "bell_savings": 200_000,
+        "bank_transactions": 10,
+    },
+    "ace": {"character_level": 200, "leaderboard_level": 120, "credit_score": 70},
+    "vip": {"character_level": 250, "leaderboard_level": 150, "credit_score": 80},
+}
+BASIC_TIER_USAGE_KEYS = ("balance", "transfer", "deposit", "withdraw", "exchange")
+ACE_LOAN_RATE_REDUCTION = Decimal("0.5")
+PLATINUM_REQUEST_FEE_PERCENT = 30
+ACE_REQUEST_FEE_DISCOUNT_PERCENT = 5
+VIP_DEPOSIT_RATE_BONUS_DEFAULT = Decimal("0.05")
+BASE_DEPOSIT_RATE_DEFAULT = Decimal("0.2")
 TIER_ROLE_TAGS = {
     "bronze": "bronze",
     "브론즈": "bronze",
@@ -492,30 +523,25 @@ async def resolve_server_member(
     return member
 
 
+async def maybe_promote_server_user(
+    interaction: discord.Interaction, user_id: int | str
+) -> str | None:
+    guild = interaction.guild
+    if guild is None:
+        return None
+    member = guild.get_member(int(user_id))
+    if member is None:
+        try:
+            member = await guild.fetch_member(int(user_id))
+        except discord.HTTPException:
+            return None
+    return await maybe_promote_eligible_member(member)
+
+
 def tier_for(member: discord.abc.User | discord.Member) -> str:
     matched_tiers = []
     for role in getattr(member, "roles", []):
-        role_name = str(getattr(role, "name", ""))
-        bracket_tags = re.findall(r"\[([^\[\]]+)\]", role_name)
-        if bracket_tags:
-            tagged_tiers = [
-                TIER_ROLE_TAGS[tag.strip()]
-                for tag in bracket_tags
-                if tag.strip() in TIER_ROLE_TAGS
-            ]
-            tier = max(tagged_tiers, key=TIER_ORDER.__getitem__, default=None)
-        else:
-            tier = TIER_ROLE_BY_ID.get(str(getattr(role, "id", "")))
-        if tier is None and not bracket_tags:
-            name = normalize_discord_role_name(role_name)
-            tier = next(
-                (
-                    key
-                    for key, aliases in TIER_ROLE_NAME_ALIASES.items()
-                    if name in aliases
-                ),
-                None,
-            )
+        tier = role_tier(role)
         if tier is not None:
             matched_tiers.append(tier)
     return max(matched_tiers, key=TIER_ORDER.__getitem__, default="bronze")
@@ -566,8 +592,109 @@ def tier_at_least(tier: str, minimum: str) -> bool:
     return TIER_ORDER.get(tier, 0) >= TIER_ORDER[minimum]
 
 
+def role_tier(role: discord.Role | object) -> str | None:
+    role_name = str(getattr(role, "name", ""))
+    bracket_tags = re.findall(r"\[([^\[\]]+)\]", role_name)
+    if bracket_tags:
+        tagged_tiers = [
+            TIER_ROLE_TAGS[tag.strip()]
+            for tag in bracket_tags
+            if tag.strip() in TIER_ROLE_TAGS
+        ]
+        return max(tagged_tiers, key=TIER_ORDER.__getitem__, default=None)
+    tier = TIER_ROLE_BY_ID.get(str(getattr(role, "id", "")))
+    if tier is not None:
+        return tier
+    normalized = normalize_discord_role_name(role_name)
+    return next(
+        (key for key, aliases in TIER_ROLE_NAME_ALIASES.items() if normalized in aliases),
+        None,
+    )
+
+
 def credit_loan_limit(credit_score: int, platinum_bonus: int = 0) -> int:
     return credit_score * 2_000 + platinum_bonus
+
+
+def eligible_tier(progress: dict[str, object]) -> str:
+    if not progress.get("account_id"):
+        return "bronze"
+    character = int(progress.get("character_level", 0) or 0)
+    leaderboard = int(progress.get("leaderboard_level", 0) or 0)
+    credit_score = int(progress.get("credit_score", 0) or 0)
+    savings = int(progress.get("bell_savings", 0) or 0)
+    transactions = int(progress.get("bank_transactions", 0) or 0)
+    used_commands = set(progress.get("used_commands", ()) or ())
+
+    tier = "bronze"
+    if (
+        character >= TIER_REQUIREMENTS["silver"]["character_level"]
+        and leaderboard >= TIER_REQUIREMENTS["silver"]["leaderboard_level"]
+        and credit_score >= TIER_REQUIREMENTS["silver"]["credit_score"]
+    ):
+        tier = "silver"
+    else:
+        return tier
+
+    if (
+        character >= TIER_REQUIREMENTS["gold"]["character_level"]
+        and leaderboard >= TIER_REQUIREMENTS["gold"]["leaderboard_level"]
+        and credit_score >= TIER_REQUIREMENTS["gold"]["credit_score"]
+        and set(BASIC_TIER_USAGE_KEYS).issubset(used_commands)
+    ):
+        tier = "gold"
+    else:
+        return tier
+
+    if (
+        character >= TIER_REQUIREMENTS["platinum"]["character_level"]
+        and leaderboard >= TIER_REQUIREMENTS["platinum"]["leaderboard_level"]
+        and credit_score >= TIER_REQUIREMENTS["platinum"]["credit_score"]
+        and savings >= TIER_REQUIREMENTS["platinum"]["bell_savings"]
+        and transactions >= TIER_REQUIREMENTS["platinum"]["bank_transactions"]
+    ):
+        tier = "platinum"
+    else:
+        return tier
+
+    if (
+        character >= TIER_REQUIREMENTS["ace"]["character_level"]
+        and leaderboard >= TIER_REQUIREMENTS["ace"]["leaderboard_level"]
+        and credit_score >= TIER_REQUIREMENTS["ace"]["credit_score"]
+    ):
+        tier = "ace"
+    else:
+        return tier
+
+    if (
+        character >= TIER_REQUIREMENTS["vip"]["character_level"]
+        and leaderboard >= TIER_REQUIREMENTS["vip"]["leaderboard_level"]
+        and credit_score >= TIER_REQUIREMENTS["vip"]["credit_score"]
+    ):
+        tier = "vip"
+    return tier
+
+
+def loan_rate_for_tier(base_rate: object, tier: str) -> Decimal:
+    rate = Decimal(str(base_rate or 0))
+    if tier_at_least(tier, "ace"):
+        return max(Decimal("0"), rate - ACE_LOAN_RATE_REDUCTION)
+    return rate
+
+
+def request_fee_percent(tier: str) -> int:
+    return max(
+        0,
+        PLATINUM_REQUEST_FEE_PERCENT
+        - (ACE_REQUEST_FEE_DISCOUNT_PERCENT if tier_at_least(tier, "ace") else 0),
+    )
+
+
+def calculate_request_service_fee(purchase_cost: int, tier: str) -> int:
+    if purchase_cost < 0:
+        raise ValueError("구매 금액은 0 이상이어야 합니다.")
+    percent = request_fee_percent(tier)
+    return (purchase_cost * percent + 99) // 100
 
 
 STOCK_SELL_FEE_PERCENT = 8
@@ -592,7 +719,7 @@ async def base_currency(
     return await conn.fetchrow(
         """INSERT INTO bank_currencies
              (guild_id,name,symbol,exchange_value,deposit_rate,loan_rate,is_base,active)
-           VALUES ($1,'벨','벨',1,0,0,true,true)
+           VALUES ($1,'벨','벨',1,0.2,0,true,true)
            ON CONFLICT (guild_id,name) DO UPDATE SET active=true,is_base=true
            RETURNING id,name,symbol,exchange_value,deposit_rate,loan_rate,is_base,active""",
         guild_id,
@@ -717,6 +844,115 @@ async def record_transaction(
     )
 
 
+async def ensure_bp_schema() -> None:
+    statements = (
+        """CREATE TABLE IF NOT EXISTS bank_tier_member_progress (
+             guild_id text NOT NULL,
+             discord_user_id text NOT NULL,
+             character_level integer NOT NULL DEFAULT 0 CHECK (character_level >= 0),
+             leaderboard_level integer NOT NULL DEFAULT 0 CHECK (leaderboard_level >= 0),
+             updated_by text NOT NULL,
+             updated_at timestamptz NOT NULL DEFAULT now(),
+             PRIMARY KEY (guild_id, discord_user_id)
+           )""",
+        """CREATE TABLE IF NOT EXISTS bank_tier_command_usage (
+             guild_id text NOT NULL,
+             discord_user_id text NOT NULL,
+             command_key text NOT NULL,
+             first_used_at timestamptz NOT NULL DEFAULT now(),
+             PRIMARY KEY (guild_id, discord_user_id, command_key)
+           )""",
+        """CREATE TABLE IF NOT EXISTS bank_guild_leader_gold_grants (
+             guild_id text NOT NULL,
+             discord_user_id text NOT NULL,
+             granted_by text NOT NULL,
+             created_at timestamptz NOT NULL DEFAULT now(),
+             PRIMARY KEY (guild_id, discord_user_id)
+           )""",
+        "ALTER TABLE bank_tier_settings ADD COLUMN IF NOT EXISTS vip_lounge_channel_id text",
+        "ALTER TABLE bank_item_requests ADD COLUMN IF NOT EXISTS requested_tier text NOT NULL DEFAULT 'bronze'",
+        "ALTER TABLE bank_item_requests ADD COLUMN IF NOT EXISTS purchase_cost numeric(24,0) NOT NULL DEFAULT 0",
+        "ALTER TABLE bank_item_requests ADD COLUMN IF NOT EXISTS service_fee numeric(24,0) NOT NULL DEFAULT 0",
+        "ALTER TABLE bank_item_requests ADD COLUMN IF NOT EXISTS total_cost numeric(24,0) NOT NULL DEFAULT 0",
+        "ALTER TABLE bank_tier_settings ALTER COLUMN vip_deposit_rate_bonus SET DEFAULT 0.05",
+    )
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            for statement in statements:
+                await conn.execute(statement)
+
+
+async def load_member_tier_progress(guild_id: str, user_id: str) -> dict[str, object]:
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """SELECT COALESCE(p.character_level,0) character_level,
+                      COALESCE(p.leaderboard_level,0) leaderboard_level,
+                      a.id account_id,COALESCE(a.credit_score,0) credit_score,
+                      COALESCE((
+                        SELECT SUM(b.deposit)
+                          FROM bank_balances b
+                          JOIN bank_currencies c ON c.id=b.currency_id
+                         WHERE b.account_id=a.id AND c.name='벨'
+                      ),0) bell_savings,
+                      COALESCE((
+                        SELECT COUNT(*)
+                          FROM bank_transactions t
+                         WHERE t.guild_id=$1 AND t.actor_account_id=a.id
+                           AND t.type IN ('transfer','deposit','withdraw','exchange',
+                                          'loan_repayment','loan_disbursement',
+                                          'bank_request_purchase')
+                      ),0) bank_transactions
+                 FROM (SELECT $1::text guild_id) g
+                 LEFT JOIN bank_tier_member_progress p
+                   ON p.guild_id=g.guild_id AND p.discord_user_id=$2
+                 LEFT JOIN bank_accounts a
+                   ON a.guild_id=g.guild_id AND a.discord_user_id=$2""",
+            guild_id,
+            user_id,
+        )
+        commands = await conn.fetch(
+            """SELECT command_key FROM bank_tier_command_usage
+                WHERE guild_id=$1 AND discord_user_id=$2""",
+            guild_id,
+            user_id,
+        )
+    progress = dict(row)
+    progress["used_commands"] = {entry["command_key"] for entry in commands}
+    return progress
+
+
+async def record_tier_command_use(
+    guild_id: str, user_id: str, command_key: str
+) -> None:
+    if command_key not in BASIC_TIER_USAGE_KEYS:
+        return
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO bank_tier_command_usage (guild_id,discord_user_id,command_key)
+               VALUES ($1,$2,$3) ON CONFLICT DO NOTHING""",
+            guild_id,
+            user_id,
+            command_key,
+        )
+
+
+def tier_usage_key(
+    command: app_commands.Command, arguments: dict[str, object]
+) -> str | None:
+    command_name = command.name
+    if command.qualified_name == "profile balance":
+        return "balance"
+    if command.qualified_name == "savings transfer":
+        return "transfer"
+    if command.qualified_name == "savings exchange":
+        return "exchange"
+    if command.qualified_name == "savings deposit":
+        direction = arguments.get("direction")
+        value = getattr(direction, "value", direction)
+        return value if value in {"deposit", "withdraw"} else None
+    return None
+
+
 async def sync_tier(guild_id: str, user_id: str, tier_key: str) -> None:
     async with pool.acquire() as conn:
         await conn.execute(
@@ -725,6 +961,101 @@ async def sync_tier(guild_id: str, user_id: str, tier_key: str) -> None:
             guild_id,
             user_id,
         )
+
+
+def find_tier_role(guild: discord.Guild, tier: str) -> discord.Role | None:
+    for role in guild.roles:
+        role_name = str(getattr(role, "name", ""))
+        bracket_tags = re.findall(r"\[([^\[\]]+)\]", role_name)
+        if bracket_tags and role_tier(role) == tier:
+            return role
+    fixed_id_role = guild.get_role(int(TIER_ROLE[tier]))
+    if fixed_id_role is not None and not re.findall(
+        r"\[([^\[\]]+)\]", fixed_id_role.name
+    ):
+        return fixed_id_role
+    return next(
+        (
+            role
+            for role in guild.roles
+            if not re.findall(r"\[([^\[\]]+)\]", role.name)
+            and role_tier(role) == tier
+        ),
+        None,
+    )
+
+
+def is_ally_guild_master(member: discord.Member) -> bool:
+    if member.id == getattr(member.guild, "owner_id", None):
+        return True
+    for role in member.roles:
+        role_name = str(getattr(role, "name", ""))
+        tags = re.findall(r"\[([^\[\]]+)\]", role_name)
+        if tags:
+            if any(tag.strip().casefold() == "ally-guild master" for tag in tags):
+                return True
+        elif normalize_discord_role_name(role_name) in {
+            "allyguildmaster",
+            "동맹길드장",
+        }:
+            return True
+    return False
+
+
+async def assign_member_tier(
+    member: discord.Member, tier: str, *, reason: str
+) -> None:
+    target_role = find_tier_role(member.guild, tier)
+    if target_role is None:
+        raise ValueError(
+            f"서버에서 {TIER_NAME[tier]} 역할을 찾지 못했습니다. "
+            f"역할 이름을 [{tier}] 형식으로 지정해 주세요."
+        )
+    current_tier = tier_for(member)
+    if TIER_ORDER.get(current_tier, 0) >= TIER_ORDER[tier]:
+        return
+    lower_roles = [
+        role
+        for role in member.roles
+        if (role_key := role_tier(role)) is not None
+        and TIER_ORDER[role_key] < TIER_ORDER[tier]
+    ]
+    if target_role not in member.roles:
+        await member.add_roles(target_role, reason=reason)
+    if lower_roles:
+        await member.remove_roles(*lower_roles, reason=reason)
+
+
+async def maybe_promote_eligible_member(
+    member: discord.Member, *, errors_are_fatal: bool = False
+) -> str:
+    if member.bot:
+        return tier_for(member)
+    guild_id = str(member.guild.id)
+    current_tier = tier_for(member)
+    progress = await load_member_tier_progress(guild_id, str(member.id))
+    eligible = eligible_tier(progress)
+    if TIER_ORDER[eligible] <= TIER_ORDER[current_tier]:
+        return current_tier
+    try:
+        await assign_member_tier(
+            member,
+            eligible,
+            reason="Bank tier requirements met",
+        )
+    except (ValueError, discord.HTTPException) as error:
+        if errors_are_fatal:
+            raise
+        logger.warning(
+            "Could not automatically assign %s tier to user %s in guild %s: %s",
+            eligible,
+            member.id,
+            guild_id,
+            error,
+        )
+        return current_tier
+    await sync_tier(guild_id, str(member.id), eligible)
+    return eligible
 
 
 class BankCommandTranslator(app_commands.Translator):
@@ -766,6 +1097,10 @@ class BankCommandTree(app_commands.CommandTree):
                 str(interaction.user.id),
                 tier_for(interaction.user),
             )
+            if isinstance(interaction.user, discord.Member):
+                await maybe_promote_eligible_member(interaction.user)
+                if is_ally_guild_master(interaction.user):
+                    await maybe_promote_large_guild_leader(interaction.user)
         return True
 
     async def on_error(
@@ -951,6 +1286,43 @@ intents.guilds = True
 bot = BankBot()
 
 
+def human_member_count(guild: discord.Guild) -> int:
+    member_count = getattr(guild, "member_count", None)
+    if member_count is None:
+        return 0
+    cached_members = getattr(guild, "members", [])
+    if len(cached_members) == member_count:
+        return sum(not member.bot for member in cached_members)
+    # Guild counts include the bank bot. Without the privileged members intent,
+    # Discord does not expose every other bot account for an exact subtraction.
+    return max(0, member_count - 1)
+
+
+async def maybe_promote_large_guild_leader(member: discord.Member) -> bool:
+    if (
+        member.bot
+        or not is_ally_guild_master(member)
+        or human_member_count(member.guild) < 25
+        or tier_at_least(tier_for(member), "platinum")
+    ):
+        return False
+    try:
+        await assign_member_tier(
+            member,
+            "platinum",
+            reason="Guild leader start tier for a guild with at least 25 members",
+        )
+    except (ValueError, discord.HTTPException) as error:
+        logger.warning(
+            "Could not assign the guild leader Platinum tier in guild %s: %s",
+            member.guild.id,
+            error,
+        )
+        return False
+    await sync_tier(str(member.guild.id), str(member.id), "platinum")
+    return True
+
+
 @bot.event
 async def on_ready() -> None:
     configured_guild_id = configured_discord_guild_id()
@@ -963,8 +1335,23 @@ async def on_ready() -> None:
         len(bot.guilds),
         configured_guild_visible,
     )
+    await ensure_bp_schema()
     for guild in bot.guilds:
         await ensure_guild(str(guild.id))
+        leaders: dict[int, discord.Member] = {}
+        try:
+            owner = guild.get_member(guild.owner_id) or await guild.fetch_member(
+                guild.owner_id
+            )
+            leaders[owner.id] = owner
+        except discord.HTTPException:
+            logger.warning("Could not resolve guild owner for guild %s", guild.id)
+        for member in guild.members:
+            if is_ally_guild_master(member):
+                leaders[member.id] = member
+        if human_member_count(guild) >= 25:
+            for leader in leaders.values():
+                await maybe_promote_large_guild_leader(leader)
     if not scheduled_tasks.is_running():
         scheduled_tasks.start()
 
@@ -1349,7 +1736,12 @@ async def leaderboard(interaction: discord.Interaction, currency: str) -> None:
 async def tier(interaction: discord.Interaction) -> None:
     async def run():
         guild_id = require_guild(interaction)
+        if isinstance(interaction.user, discord.Member):
+            await maybe_promote_eligible_member(interaction.user)
         tier_key = tier_for(interaction.user)
+        progress = await load_member_tier_progress(
+            guild_id, str(interaction.user.id)
+        )
         async with pool.acquire() as conn:
             acct = await account(
                 conn, guild_id, str(interaction.user.id), allow_frozen=True
@@ -1390,32 +1782,176 @@ async def tier(interaction: discord.Interaction) -> None:
             )
         benefits = {
             "bronze": "입금·출금 가능 · 대출 신청 불가",
-            "silver": "브론즈 혜택 · 아이템/재료 담보 대출 · 대출 기간 연장",
-            "gold": "실버 혜택 · 신용점수 기반 신용 대출",
+            "silver": "브론즈 혜택 + 아이템·재료 담보 대출",
+            "gold": "실버 혜택 + 신용점수 기반 신용 대출 · 대출 기간 연장",
             "platinum": (
-                "골드 혜택 · 은행 아이템 의뢰 · 대출 한도·보관 한도 추가 설정"
+                "골드 혜택 + 은행 의뢰(구매 수수료 30%) · 신용 대출 한도 증가"
             ),
-            "ace": (
-                "플래티넘 혜택 · 대출 심사 우선순위 · 이벤트 우선 참여(운영진 관리)"
-            ),
-            "vip": ("에이스 혜택 · 예금 이자 추가율 및 추가 혜택(운영진 설정)"),
+            "ace": "플래티넘 혜택 + 대출 이자 0.5%p 인하 · 의뢰 수수료 5%p 감소",
+            "vip": "에이스 혜택 + 예금 이자 0.05%p 추가(기본 0.2%) · VIP 라운지",
         }[tier_key]
         vip_bonus = (
-            f"\nVIP 예금 추가 이율: {settings['vip_deposit_rate_bonus']}%/일"
+            f"\nVIP 예금 추가 이율: +{settings['vip_deposit_rate_bonus']}%p"
             if tier_key == "vip"
             else ""
+        )
+        used_basic_commands = len(
+            set(progress["used_commands"]).intersection(BASIC_TIER_USAGE_KEYS)
+        )
+        progress_summary = (
+            f"관리자 확인 레벨: 캐릭터 {fmt(progress['character_level'])} · "
+            f"리더보드 {fmt(progress['leaderboard_level'])}\n"
+            f"은행 이용: 기본 명령 {used_basic_commands}/5 · "
+            f"완료 거래 {fmt(progress['bank_transactions'])}/10 · "
+            f"벨 예금 {fmt(progress['bell_savings'])}/200,000\n"
         )
         await send_private(
             interaction,
             f"등급: **{TIER_NAME[tier_key]}** · 신용점수 {acct['credit_score']}/100\n"
             f"혜택: {benefits}\n"
+            f"{progress_summary}"
             f"신용대출 한도 {fmt(credit_limit)}벨 · 사용 {fmt(exposure)}벨 · "
             f"남은 한도 {fmt(max(0, credit_limit - int(exposure)))}벨\n"
             f"아이템 보관함 {fmt(stored)}/{fmt(storage_limit)}개 · "
             f"신규 대출 기본 기간 {fmt(settings['loan_term_days'])}일"
             f" · 연장 {fmt(settings['loan_extension_days'])}일/{fmt(settings['loan_extension_limit'])}회"
             f"{vip_bonus}\n"
-            "등급 역할은 관리자가 직접 부여하며 봇은 역할을 변경하지 않습니다.",
+            "등급은 조건 충족 시 역할과 은행 계좌에 반영되며, 캐릭터·리더보드 레벨은 관리자가 입력합니다.",
+        )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(name="lounge", description="VIP 전용 라운지 채널을 엽니다")
+async def vip_lounge(interaction: discord.Interaction) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        if not tier_at_least(tier_for(interaction.user), "vip"):
+            raise ValueError("VIP 등급 이상만 라운지를 이용할 수 있습니다.")
+        async with pool.acquire() as conn:
+            channel_id = await conn.fetchval(
+                "SELECT vip_lounge_channel_id FROM bank_tier_settings WHERE guild_id=$1",
+                guild_id,
+            )
+        if not channel_id:
+            raise ValueError("VIP 라운지 채널이 아직 설정되지 않았습니다.")
+        channel = interaction.guild.get_channel(int(channel_id))
+        if channel is None:
+            try:
+                channel = await bot.fetch_channel(int(channel_id))
+            except discord.HTTPException:
+                raise ValueError("설정된 VIP 라운지 채널을 찾을 수 없습니다.") from None
+        await send_private(
+            interaction,
+            f"VIP 라운지: {channel.mention}",
+        )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(
+    name="guild-gold",
+    description="동맹 길드장: 골드 미만 사용자 2명을 골드로 승급합니다",
+)
+@app_commands.describe(user_one="첫 번째 승급 대상", user_two="두 번째 승급 대상")
+async def guild_leader_gold(
+    interaction: discord.Interaction,
+    user_one: discord.Member,
+    user_two: discord.Member,
+) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        if not isinstance(interaction.user, discord.Member) or not is_ally_guild_master(
+            interaction.user
+        ):
+            raise ValueError(
+                "이 명령어는 서버 소유자 또는 [ally-guild master] 역할만 사용할 수 있습니다."
+            )
+        targets = (user_one, user_two)
+        if user_one.id == user_two.id:
+            raise ValueError("서로 다른 사용자 2명을 선택하세요.")
+        if any(target.bot for target in targets):
+            raise ValueError("봇 계정은 승급할 수 없습니다.")
+        if any(tier_at_least(tier_for(target), "gold") for target in targets):
+            raise ValueError("골드 미만인 사용자만 이 명령어로 승급할 수 있습니다.")
+        if find_tier_role(interaction.guild, "gold") is None:
+            raise ValueError("서버에서 [gold] 등급 역할을 찾지 못했습니다.")
+
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.fetchval(
+                    "SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",
+                    guild_id,
+                    "robellank-bankbot:guild-leader-gold-grants",
+                )
+                used = await conn.fetchval(
+                    "SELECT COUNT(*) FROM bank_guild_leader_gold_grants WHERE guild_id=$1",
+                    guild_id,
+                )
+                if int(used) + 2 > 2:
+                    raise ValueError(
+                        "이 길드의 길드장 골드 승급 2회를 모두 사용했습니다."
+                    )
+                for target in targets:
+                    already_granted = await conn.fetchval(
+                        """SELECT 1 FROM bank_guild_leader_gold_grants
+                            WHERE guild_id=$1 AND discord_user_id=$2""",
+                        guild_id,
+                        str(target.id),
+                    )
+                    if already_granted:
+                        raise ValueError("이미 길드장 승급을 받은 사용자입니다.")
+                    await conn.execute(
+                        """INSERT INTO bank_guild_leader_gold_grants
+                             (guild_id,discord_user_id,granted_by)
+                           VALUES ($1,$2,$3)""",
+                        guild_id,
+                        str(target.id),
+                        str(interaction.user.id),
+                    )
+
+        previous_roles = {
+            target.id: [
+                role for role in target.roles if role_tier(role) is not None
+            ]
+            for target in targets
+        }
+        changed: list[discord.Member] = []
+        try:
+            for target in targets:
+                await assign_member_tier(
+                    target,
+                    "gold",
+                    reason=f"Guild leader promotion by {interaction.user.id}",
+                )
+                changed.append(target)
+                await sync_tier(guild_id, str(target.id), "gold")
+        except (ValueError, discord.HTTPException):
+            for target in reversed(changed):
+                current_tier_roles = [
+                    role for role in target.roles if role_tier(role) is not None
+                ]
+                if current_tier_roles:
+                    await target.remove_roles(
+                        *current_tier_roles, reason="Rolling back incomplete promotion"
+                    )
+                if previous_roles[target.id]:
+                    await target.add_roles(
+                        *previous_roles[target.id],
+                        reason="Restoring roles after incomplete promotion",
+                    )
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    """DELETE FROM bank_guild_leader_gold_grants
+                        WHERE guild_id=$1 AND discord_user_id=ANY($2::text[])""",
+                    guild_id,
+                    [str(target.id) for target in targets],
+                )
+            raise
+        await send_private(
+            interaction,
+            f"<@{user_one.id}> 및 <@{user_two.id}>을(를) 골드로 승급했습니다. "
+            "길드장 승급 2/2회를 사용했습니다.",
         )
 
     await safe_command(interaction, run)
@@ -2416,6 +2952,17 @@ async def invoke_action_command(
             tier_for(interaction.user),
         )
     await command.callback(interaction, **arguments)
+    if interaction.guild_id and not interaction.user.bot:
+        usage_key = tier_usage_key(command, arguments)
+        if usage_key is not None:
+            try:
+                await record_tier_command_use(
+                    str(interaction.guild_id), str(interaction.user.id), usage_key
+                )
+                if isinstance(interaction.user, discord.Member):
+                    await maybe_promote_eligible_member(interaction.user)
+            except asyncpg.PostgresError:
+                logger.exception("Could not record tier requirement progress")
 
 
 async def start_action_command(
@@ -3448,7 +3995,7 @@ async def loan_request(
                     acct["id"],
                     currency_row["id"],
                     amount,
-                    currency_row["loan_rate"],
+                    loan_rate_for_tier(currency_row["loan_rate"], tier_key),
                     tier_key,
                 )
         await send_private(
@@ -3498,7 +4045,7 @@ async def collateral_request(
                     acct["id"],
                     currency_row["id"],
                     amount,
-                    currency_row["loan_rate"],
+                    loan_rate_for_tier(currency_row["loan_rate"], tier_key),
                     tier_key,
                     item_name,
                     quantity,
@@ -3617,15 +4164,15 @@ async def loan_repay(
     await safe_command(interaction, run)
 
 
-@loan_group.command(name="extend", description="실버 이상: 대출 기간을 연장합니다")
+@loan_group.command(name="extend", description="골드 이상: 대출 기간을 연장합니다")
 async def loan_extend(
     interaction: discord.Interaction, loan_id: app_commands.Range[int, 1, 2147483647]
 ) -> None:
     async def run():
         guild_id = require_guild(interaction)
         tier_key = tier_for(interaction.user)
-        if not tier_at_least(tier_key, "silver"):
-            raise ValueError("대출 기간 연장은 실버 등급 이상부터 사용할 수 있습니다.")
+        if not tier_at_least(tier_key, "gold"):
+            raise ValueError("대출 기간 연장은 골드 등급 이상부터 사용할 수 있습니다.")
         async with pool.acquire() as conn:
             async with conn.transaction():
                 acct = await account(
@@ -3966,6 +4513,7 @@ async def credit_set(
                     score,
                     reason,
                 )
+        await maybe_promote_server_user(interaction, user.id)
         await send_private(
             interaction,
             f"<@{user.id}> 신용점수를 {old_score}점에서 {score}점으로 변경했습니다. 사유: {reason}",
@@ -4018,6 +4566,7 @@ async def credit_adjust(
                     score,
                     reason,
                 )
+        await maybe_promote_server_user(interaction, user.id)
         await send_private(
             interaction,
             f"<@{user.id}> 신용점수 {old_score}점 → {score}점 ({signed(actual)}점 반영). 사유: {reason}",
@@ -4068,7 +4617,7 @@ async def currency_create(
     name: str,
     symbol: str,
     value: app_commands.Range[float, 0.000001, 1000000.0] = 1,
-    deposit_rate: app_commands.Range[float, 0.0, 100.0] = 0,
+    deposit_rate: app_commands.Range[float, 0.0, 100.0] = 0.2,
     loan_rate: app_commands.Range[float, 0.0, 100.0] = 0,
 ) -> None:
     async def run():
@@ -4881,6 +5430,127 @@ async def tier_settings_command(interaction: discord.Interaction) -> None:
         )
 
 
+@bot.tree.command(
+    name="tier-level",
+    description="관리자: 캐릭터·리더보드 레벨을 등록하고 등급 조건을 확인합니다",
+)
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(
+    member="레벨을 등록할 사용자",
+    character_level="확인한 게임 캐릭터 레벨",
+    leaderboard_level="확인한 리더보드 봇 레벨",
+)
+async def tier_level(
+    interaction: discord.Interaction,
+    member: discord.Member,
+    character_level: app_commands.Range[int, 0, 10000],
+    leaderboard_level: app_commands.Range[int, 0, 10000],
+) -> None:
+    async def run():
+        if member.bot:
+            raise ValueError("봇 계정의 레벨은 등록할 수 없습니다.")
+        guild_id = require_guild(interaction)
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO bank_tier_member_progress
+                     (guild_id,discord_user_id,character_level,leaderboard_level,updated_by)
+                   VALUES ($1,$2,$3,$4,$5)
+                   ON CONFLICT (guild_id,discord_user_id)
+                   DO UPDATE SET character_level=EXCLUDED.character_level,
+                                 leaderboard_level=EXCLUDED.leaderboard_level,
+                                 updated_by=EXCLUDED.updated_by,updated_at=now()""",
+                guild_id,
+                str(member.id),
+                character_level,
+                leaderboard_level,
+                str(interaction.user.id),
+            )
+        try:
+            new_tier = await maybe_promote_eligible_member(
+                member, errors_are_fatal=True
+            )
+        except (ValueError, discord.HTTPException) as error:
+            await send_private(
+                interaction,
+                f"<@{member.id}> 레벨은 저장했지만 역할을 부여하지 못했습니다: {error}",
+            )
+            return
+        progress = await load_member_tier_progress(guild_id, str(member.id))
+        await send_private(
+            interaction,
+            f"<@{member.id}> 레벨 저장 완료: 캐릭터 {character_level} · "
+            f"리더보드 {leaderboard_level}. 현재 등급 {TIER_NAME[new_tier]} · "
+            f"기본 은행 명령 {len(set(progress['used_commands']).intersection(BASIC_TIER_USAGE_KEYS))}/5 · "
+            f"완료 거래 {fmt(progress['bank_transactions'])}/10 · "
+            f"벨 예금 {fmt(progress['bell_savings'])}/200,000.",
+        )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(
+    name="lounge-channel",
+    description="관리자: VIP 전용 라운지 채널을 설정합니다",
+)
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(channel="VIP 전용으로 지정할 채널")
+async def set_vip_lounge_channel(
+    interaction: discord.Interaction, channel: discord.TextChannel
+) -> None:
+    guild = interaction.guild
+    if guild is None:
+        await send_private(interaction, "서버 안에서만 사용할 수 있습니다.")
+        return
+    vip_role = find_tier_role(guild, "vip")
+    if vip_role is None:
+        await send_private(
+            interaction,
+            "서버에서 [VIP] 등급 역할을 찾지 못했습니다.",
+        )
+        return
+
+    async def action() -> str:
+        vip_overwrite = channel.overwrites_for(vip_role)
+        vip_overwrite.view_channel = True
+        vip_overwrite.send_messages = True
+        vip_overwrite.read_message_history = True
+        await channel.set_permissions(
+            vip_role,
+            overwrite=vip_overwrite,
+            reason="Configure VIP bank lounge",
+        )
+        everyone_overwrite = channel.overwrites_for(guild.default_role)
+        everyone_overwrite.view_channel = False
+        await channel.set_permissions(
+            guild.default_role,
+            overwrite=everyone_overwrite,
+            reason="Restrict bank lounge to VIP tier",
+        )
+        guild_id = str(guild.id)
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO bank_tier_settings (guild_id,vip_lounge_channel_id)
+                   VALUES ($1,$2)
+                   ON CONFLICT (guild_id)
+                   DO UPDATE SET vip_lounge_channel_id=EXCLUDED.vip_lounge_channel_id,
+                                 updated_at=now()""",
+                guild_id,
+                str(channel.id),
+            )
+        return (
+            f"{channel.mention}을 VIP 라운지로 설정했습니다. "
+            "@everyone의 채널 열람을 제한하고 VIP 역할에 열람·메시지 권한을 부여했습니다."
+        )
+
+    await send_public(
+        interaction,
+        f"{channel.mention}을 VIP 전용 라운지로 설정합니다. "
+        "확인하면 @everyone은 채널을 볼 수 없고 VIP 역할은 보고 글을 쓸 수 있습니다. "
+        "관리자 권한 사용자는 Discord 관리자 권한으로 계속 접근할 수 있습니다.",
+        view=ConfirmActionView(interaction.user.id, action),
+    )
+
+
 vault_group = app_commands.Group(name="vault", description="은행 보관 아이템")
 
 
@@ -5133,20 +5803,33 @@ async def request_submit(
                         "진행 중인 은행 의뢰는 사용자당 최대 5건까지 가능합니다."
                     )
                 row = await conn.fetchrow(
-                    """INSERT INTO bank_item_requests (guild_id,discord_user_id,item_name,quantity,note)
-                       VALUES ($1,$2,$3,$4,$5) RETURNING id""",
+                    """INSERT INTO bank_item_requests
+                         (guild_id,discord_user_id,item_name,quantity,note,requested_tier)
+                       VALUES ($1,$2,$3,$4,$5,$6) RETURNING id""",
                     guild_id,
                     str(interaction.user.id),
                     item_name,
                     quantity,
                     note.strip(),
+                    tier_key,
                 )
         await send_private(
             interaction,
-            f"은행 의뢰 #{row['id']}을 접수했습니다: {item_name} {fmt(quantity)}개. 은행에서 확인 후 답변합니다.",
+            f"은행 의뢰 #{row['id']}을 접수했습니다: {item_name} {fmt(quantity)}개. "
+            f"구매 완료 시 실제 구매가에 {request_fee_percent(tier_key)}% 수수료가 추가됩니다. "
+            "은행에서 확인 후 답변합니다.",
         )
 
     await safe_command(interaction, run)
+
+
+def request_cost_note(row: asyncpg.Record) -> str:
+    if int(row["total_cost"] or 0) <= 0:
+        return ""
+    return (
+        f" · 구매 {fmt(row['purchase_cost'])}벨 + 수수료 "
+        f"{fmt(row['service_fee'])}벨 = {fmt(row['total_cost'])}벨"
+    )
 
 
 @request_group.command(name="list", description="내 은행 의뢰 현황을 확인합니다")
@@ -5155,7 +5838,8 @@ async def request_list(interaction: discord.Interaction) -> None:
         guild_id = require_guild(interaction)
         async with pool.acquire() as conn:
             rows = await conn.fetch(
-                """SELECT id,item_name,quantity,note,status,review_note,created_at
+                """SELECT id,item_name,quantity,note,status,review_note,created_at,
+                          purchase_cost,service_fee,total_cost
                      FROM bank_item_requests WHERE guild_id=$1 AND discord_user_id=$2
                     ORDER BY created_at DESC LIMIT 20""",
                 guild_id,
@@ -5163,7 +5847,9 @@ async def request_list(interaction: discord.Interaction) -> None:
             )
         text = (
             "\n".join(
-                f"#{row['id']} · {row['item_name']} {fmt(row['quantity'])}개 · {row['status']}{' · ' + row['review_note'] if row['review_note'] else ''}"
+                f"#{row['id']} · {row['item_name']} {fmt(row['quantity'])}개 · {row['status']}"
+                f"{request_cost_note(row)}"
+                f"{' · ' + row['review_note'] if row['review_note'] else ''}"
                 for row in rows
             )
             or "은행 의뢰 내역이 없습니다."
@@ -5215,13 +5901,15 @@ async def request_update(
     request_id: app_commands.Range[int, 1, 2147483647],
     status: app_commands.Choice[str],
     reason: str,
+    purchase_cost: app_commands.Range[int, 0, 2147483647] = 0,
 ) -> None:
     async def run():
         guild_id = require_guild(interaction)
         async with pool.acquire() as conn:
             async with conn.transaction():
                 req = await conn.fetchrow(
-                    "SELECT id,discord_user_id,item_name,quantity,status FROM bank_item_requests WHERE id=$1 AND guild_id=$2 FOR UPDATE",
+                    """SELECT id,discord_user_id,item_name,quantity,status,requested_tier
+                         FROM bank_item_requests WHERE id=$1 AND guild_id=$2 FOR UPDATE""",
                     request_id,
                     guild_id,
                 )
@@ -5238,16 +5926,81 @@ async def request_update(
                     raise ValueError(
                         "현재 상태에서 해당 의뢰 상태로 변경할 수 없습니다."
                     )
+                purchase_values = (0, 0, 0)
+                if status.value == "fulfilled":
+                    if purchase_cost <= 0:
+                        raise ValueError(
+                            "구매 완료 처리에는 실제 구매 금액(벨)을 입력해야 합니다."
+                        )
+                    fee = calculate_request_service_fee(
+                        purchase_cost, req["requested_tier"]
+                    )
+                    total_cost = purchase_cost + fee
+                    target = await account(
+                        conn,
+                        guild_id,
+                        req["discord_user_id"],
+                        lock=True,
+                    )
+                    bell = await get_currency(conn, guild_id, "벨", lock=True)
+                    await ensure_balance(conn, target["id"], bell["id"])
+                    balance = await conn.fetchrow(
+                        """SELECT wallet FROM bank_balances
+                            WHERE account_id=$1 AND currency_id=$2 FOR UPDATE""",
+                        target["id"],
+                        bell["id"],
+                    )
+                    if int(balance["wallet"]) < total_cost:
+                        raise ValueError(
+                            f"의뢰인의 벨 지갑 잔액이 부족합니다. 필요 {fmt(total_cost)}벨."
+                        )
+                    await conn.execute(
+                        """UPDATE bank_balances SET wallet=wallet-$1
+                            WHERE account_id=$2 AND currency_id=$3""",
+                        total_cost,
+                        target["id"],
+                        bell["id"],
+                    )
+                    await record_transaction(
+                        conn,
+                        guild_id,
+                        "bank_request_purchase",
+                        bell["id"],
+                        total_cost,
+                        actor_id=target["id"],
+                        target_id=target["id"],
+                        fee=fee,
+                        description=f"은행 의뢰 #{request_id} 구매 및 수수료",
+                        metadata={
+                            "requestId": request_id,
+                            "purchaseCost": purchase_cost,
+                            "serviceFeePercent": request_fee_percent(
+                                req["requested_tier"]
+                            ),
+                        },
+                    )
+                    purchase_values = (purchase_cost, fee, total_cost)
                 await conn.execute(
-                    "UPDATE bank_item_requests SET status=$1,review_note=$2,reviewed_by=$3,reviewed_at=now() WHERE id=$4",
+                    """UPDATE bank_item_requests
+                          SET status=$1,review_note=$2,reviewed_by=$3,reviewed_at=now(),
+                              purchase_cost=$4,service_fee=$5,total_cost=$6
+                        WHERE id=$7""",
                     status.value,
                     reason,
                     str(interaction.user.id),
+                    *purchase_values,
                     request_id,
                 )
+        price_note = (
+            f" · 구매 {fmt(purchase_values[0])}벨 + 수수료 {fmt(purchase_values[1])}벨 "
+            f"= {fmt(purchase_values[2])}벨 청구"
+            if status.value == "fulfilled"
+            else ""
+        )
         await send_private(
             interaction,
-            f"은행 의뢰 #{request_id} 상태를 {status.value}로 변경했습니다. 사유: {reason}",
+            f"은행 의뢰 #{request_id} 상태를 {status.value}로 변경했습니다."
+            f"{price_note} 사유: {reason}",
         )
 
     await safe_command(interaction, run)
@@ -6824,7 +7577,15 @@ def organize_command_categories(tree: app_commands.CommandTree) -> None:
             destination.add_command(command)
         return source
 
-    for name in ("register", "balance", "tier", "history", "leaderboard"):
+    for name in (
+        "register",
+        "balance",
+        "tier",
+        "history",
+        "leaderboard",
+        "lounge",
+        "guild-gold",
+    ):
         move_tree_command(name, categories["profile"])
     for name in ("transfer", "exchange", "deposit"):
         move_tree_command(name, categories["savings"])
@@ -6835,6 +7596,8 @@ def organize_command_categories(tree: app_commands.CommandTree) -> None:
         "unfreeze",
         "supply",
         "tier-benefits",
+        "tier-level",
+        "lounge-channel",
     ):
         move_tree_command(name, categories["admin"])
 

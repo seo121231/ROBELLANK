@@ -82,6 +82,11 @@ STATIC_EN = {
     "담보 대출은 실버 등급 이상부터 신청할 수 있습니다.": "Collateral loans are available to Silver tier and above.",
     "담보 대출은 벨로만 신청할 수 있습니다.": "Collateral loans can only be requested in Bell.",
     "대출 기간 연장은 실버 등급 이상부터 사용할 수 있습니다.": "Loan extensions are available to Silver tier and above.",
+    "대출 기간 연장은 골드 등급 이상부터 사용할 수 있습니다.": "Loan extensions are available to Gold tier and above.",
+    "VIP 등급 이상만 라운지를 이용할 수 있습니다.": "The lounge is available to VIP tier and above.",
+    "VIP 라운지 채널이 아직 설정되지 않았습니다.": "The VIP lounge channel has not been configured yet.",
+    "서버에서 [VIP] 등급 역할을 찾지 못했습니다.": "Could not find a [VIP] tier role in this server.",
+    "구매 완료 처리에는 실제 구매 금액(벨)을 입력해야 합니다.": "Enter the actual purchase price in Bells to fulfill this request.",
     "대기 중인 대출 신청을 찾을 수 없습니다.": "No pending loan application was found.",
     "관리자가 게임에서 확인한 담보 가치를 입력해야 합니다.": "Enter the collateral value verified by an administrator in-game.",
     "신청 금액이 확인된 담보 가치보다 큽니다.": "The requested amount exceeds the verified collateral value.",
@@ -218,7 +223,7 @@ STATIC_EN = {
     "실버 이상: 게임에서 확인받을 담보 대출을 신청합니다": "Silver tier and above: apply for an in-game collateral loan",
     "내 대출 목록": "List your loans",
     "대출을 상환합니다": "Repay a loan",
-    "실버 이상: 대출 기간을 연장합니다": "Silver tier and above: extend a loan term",
+    "골드 이상: 대출 기간을 연장합니다": "Gold tier and above: extend a loan term",
     "관리자: 심사 대기 대출 목록": "Administrator: list pending loan applications",
     "신용 대출 신청을 승인합니다": "Approve a credit loan application",
     "게임 내 담보를 확인해 승인합니다": "Verify in-game collateral and approve the loan",
@@ -249,6 +254,19 @@ STATIC_EN = {
     "내 은행 의뢰 현황을 확인합니다": "View your bank request status",
     "관리자: 진행 중인 은행 의뢰를 확인합니다": "Administrator: view active bank requests",
     "관리자: 의뢰를 수락·거절·완료 처리합니다": "Administrator: accept, decline, or complete a request",
+    "관리자가 확인한 캐릭터·리더보드 레벨을 등록합니다": "Record character and leaderboard levels verified by an administrator",
+    "VIP 전용 라운지 채널을 설정합니다": "Set the VIP-only lounge channel",
+    "동맹 길드장: 골드 미만 사용자 2명을 골드로 승급합니다": "Guild leader: promote two members below Gold to Gold",
+    "VIP 전용 라운지 채널을 엽니다": "Open the VIP-only lounge channel",
+    "레벨을 등록할 사용자": "Select a member whose levels will be recorded",
+    "확인한 게임 캐릭터 레벨": "Verified character level",
+    "확인한 리더보드 봇 레벨": "Verified leaderboard bot level",
+    "VIP 전용으로 지정할 채널": "Select the channel for VIP access",
+    "첫 번째 승급 대상": "First member to promote",
+    "두 번째 승급 대상": "Second member to promote",
+    "구매 완료 처리에는 실제 구매 금액(벨)을 입력해야 합니다.": "Enter the actual purchase price in Bells to fulfill this request.",
+    "구매 금액은 0 이상이어야 합니다.": "Purchase cost must be zero or greater.",
+    "의뢰인의 벨 지갑 잔액이 부족합니다. 필요": "The requester does not have enough Bells. Required",
     "최근 시장 공지를 확인합니다": "View recent market announcements",
     "관리자: 가상 시장 찌라시를 공지합니다": "Administrator: post an unverified market rumor",
     "길드 주식을 상장합니다": "List a guild stock",
@@ -367,7 +385,7 @@ PATTERNS = [
     ),
     (
         re.compile(
-            r"^등급: \*\*(?P<tier>.+?)\*\* · 신용점수 (?P<score>\d+)/100\n혜택: (?P<benefits>.+)\n신용대출 한도 (?P<limit>[\d,]+)벨 · 사용 (?P<used>[\d,]+)벨 · 남은 한도 (?P<available>[\d,]+)벨\n아이템 보관함 (?P<stored>[\d,]+)/(?P<capacity>[\d,]+)개 · 신규 대출 기본 기간 (?P<term>[\d,]+)일 · 연장 (?P<extension_days>[\d,]+)일/(?P<extension_count>[\d,]+)회(?P<vip>\nVIP 예금 추가 이율: (?P<vip_rate>.+)%/일)?\n등급 역할은 관리자가 직접 부여하며 봇은 역할을 변경하지 않습니다\.$",
+            r"^등급: \*\*(?P<tier>.+?)\*\* · 신용점수 (?P<score>\d+)/100\n혜택: (?P<benefits>.+)\n관리자 확인 레벨: 캐릭터 (?P<character_level>[\d,]+) · 리더보드 (?P<leaderboard_level>[\d,]+)\n은행 이용: 기본 명령 (?P<commands>\d+)/5 · 완료 거래 (?P<transactions>[\d,]+)/10 · 벨 예금 (?P<savings>[\d,]+)/200,000\n신용대출 한도 (?P<limit>[\d,]+)벨 · 사용 (?P<used>[\d,]+)벨 · 남은 한도 (?P<available>[\d,]+)벨\n아이템 보관함 (?P<stored>[\d,]+)/(?P<capacity>[\d,]+)개 · 신규 대출 기본 기간 (?P<term>[\d,]+)일 · 연장 (?P<extension_days>[\d,]+)일/(?P<extension_count>[\d,]+)회(?P<vip>\nVIP 예금 추가 이율: \+(?P<vip_rate>.+)%p)?\n등급은 조건 충족 시 역할과 은행 계좌에 반영되며, 캐릭터·리더보드 레벨은 관리자가 입력합니다\.$",
             re.S,
         ),
         lambda m: _translate_tier(m),
@@ -844,22 +862,25 @@ def _translate_tier(match: re.Match) -> str:
     }
     benefit_text = {
         "입금·출금 가능 · 대출 신청 불가": "Deposits and withdrawals · no loan applications",
-        "브론즈 혜택 · 아이템/재료 담보 대출 · 대출 기간 연장": "Bronze benefits · item/material collateral loans · loan extensions",
-        "실버 혜택 · 신용점수 기반 신용 대출": "Silver benefits · credit-score-based credit loans",
-        "골드 혜택 · 은행 아이템 의뢰 · 대출 한도·보관 한도 추가 설정": "Gold benefits · bank item requests · additional loan and storage limits",
-        "플래티넘 혜택 · 대출 심사 우선순위 · 이벤트 우선 참여(운영진 관리)": "Platinum benefits · loan review priority · priority event access (managed by staff)",
-        "에이스 혜택 · 예금 이자 추가율 및 추가 혜택(운영진 설정)": "Ace benefits · additional deposit interest and perks (set by staff)",
+        "브론즈 혜택 + 아이템·재료 담보 대출": "Bronze benefits + item/material collateral loans",
+        "실버 혜택 + 신용점수 기반 신용 대출 · 대출 기간 연장": "Silver benefits + credit-score-based loans · extended loan terms",
+        "골드 혜택 + 은행 의뢰(구매 수수료 30%) · 신용 대출 한도 증가": "Gold benefits + bank item requests (30% purchase fee) · higher credit limit",
+        "플래티넘 혜택 + 대출 이자 0.5%p 인하 · 의뢰 수수료 5%p 감소": "Platinum benefits + 0.5 percentage-point lower loan interest · 5-point lower request fee",
+        "에이스 혜택 + 예금 이자 0.05%p 추가(기본 0.2%) · VIP 라운지": "Ace benefits + 0.05 percentage-point deposit bonus (0.2% base) · VIP lounge",
     }.get(match["benefits"], match["benefits"])
     output = (
         f"Tier: **{tier_names.get(match['tier'], match['tier'])}** · Credit score {match['score']}/100\n"
         f"Benefits: {benefit_text}\n"
+        f"Verified levels: character {match['character_level']} · leaderboard {match['leaderboard_level']}\n"
+        f"Bank use: {match['commands']}/5 basic commands · {match['transactions']}/10 completed transactions · "
+        f"{match['savings']}/200,000 Bell savings\n"
         f"Credit limit {match['limit']} Bell · used {match['used']} Bell · remaining {match['available']} Bell\n"
         f"Bank storage {match['stored']}/{match['capacity']} items · default loan term {match['term']} days · "
         f"extension {match['extension_days']} days/{match['extension_count']} times"
     )
     if match["vip_rate"]:
-        output += f"\nVIP additional deposit rate: {match['vip_rate']}%/day"
-    return output + "\nTier roles are assigned by server administrators; the bot does not change roles."
+        output += f"\nVIP additional deposit rate: +{match['vip_rate']} percentage points"
+    return output + "\nThe bot assigns tier roles when requirements are met; administrators enter verified levels."
 
 
 def _translate_market_report(rows: str) -> str:
