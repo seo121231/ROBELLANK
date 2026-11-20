@@ -10,7 +10,7 @@ import re
 import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -72,7 +72,13 @@ COMMAND_DESCRIPTION_KO = {
     "admin storage": "은행 보관 아이템 관리",
     "admin requests": "은행 아이템 의뢰 관리",
     "admin market relist": "상장 폐지된 종목을 기존 기록과 함께 다시 상장합니다",
-    "admin tier-level": "관리자가 확인한 캐릭터·리더보드 레벨을 등록합니다",
+    "market guild-score": "관계자: 소속 길드의 합의 평가 점수를 제출합니다",
+    "admin market evaluate": "관리자: 길드 합의 점수와 세부 평가 근거를 등록합니다",
+    "profile level-request": "캐릭터 레벨 확인을 관리자에게 요청합니다",
+    "profile level-request-status": "내 캐릭터 레벨 신청 상태를 확인합니다",
+    "admin tier-level": "대기 중인 신청을 확인해 캐릭터·리더보드 레벨을 지정합니다",
+    "admin tier-requests": "관리자: 캐릭터 레벨 신청 대기 목록을 확인합니다",
+    "admin tier-request-reject": "관리자: 캐릭터 레벨 신청을 거절합니다",
     "admin lounge-channel": "VIP 전용 라운지 채널을 설정합니다",
     "profile guild-gold": "동맹 길드장: 골드 미만 사용자 2명을 골드로 승급합니다",
     "profile lounge": "VIP 전용 라운지 채널을 엽니다",
@@ -103,6 +109,7 @@ PARAMETER_LABELS_KO = {
     "loan_id": "대출 번호",
     "loan_rate": "대출 이율",
     "leaderboard_level": "리더보드 레벨",
+    "level": "신청 레벨",
     "membership": "회원",
     "name": "이름",
     "note": "메모",
@@ -112,12 +119,14 @@ PARAMETER_LABELS_KO = {
     "price": "가격",
     "quantity": "수량",
     "reason": "사유",
+    "representing_stock": "소속 종목",
     "request_id": "의뢰 번호",
     "score": "점수",
     "shares": "주식 수",
     "status": "상태",
     "stock": "종목",
     "stock_name": "종목명",
+    "target_stock": "평가 대상 종목",
     "symbol": "기호",
     "title": "제목",
     "to": "받을 재화",
@@ -129,7 +138,7 @@ PARAMETER_LABELS_KO = {
 }
 PARAMETER_DESCRIPTIONS_KO = {
     "activity": "활동 점수 (0~6)",
-    "character_level": "관리자가 확인한 캐릭터 레벨",
+    "character_level": "신청을 검토해 지정할 캐릭터 레벨",
     "adjustment": "신용점수 조정 사유",
     "amount": "처리할 금액",
     "channel": "공지 채널을 선택하세요",
@@ -153,6 +162,7 @@ PARAMETER_DESCRIPTIONS_KO = {
     "loan_id": "대출 번호",
     "loan_rate": "일일 대출 이율 (%)",
     "leaderboard_level": "관리자가 확인한 리더보드 봇 레벨",
+    "level": "확인받을 캐릭터 레벨을 입력하세요",
     "membership": "회원 점수 (0~5)",
     "name": "재화 또는 종목 이름",
     "note": "추가 메모",
@@ -162,12 +172,14 @@ PARAMETER_DESCRIPTIONS_KO = {
     "price": "가격",
     "quantity": "수량",
     "reason": "처리 사유",
+    "representing_stock": "관계자로 지정된 본인 소속 종목을 선택하세요",
     "request_id": "의뢰 번호",
     "score": "점수",
     "shares": "주식 수",
     "status": "변경할 상태를 선택하세요",
     "stock": "종목 이름",
     "stock_name": "종목 이름",
+    "target_stock": "평가할 다른 종목을 선택하세요",
     "symbol": "재화 기호",
     "title": "제목",
     "to": "받을 재화",
@@ -697,11 +709,28 @@ def calculate_request_service_fee(purchase_cost: int, tier: str) -> int:
     return (purchase_cost * percent + 99) // 100
 
 
-STOCK_SELL_FEE_PERCENT = 8
+STOCK_SELL_FEE_PERCENT = Decimal("7.5")
 
 
 def calculate_stock_sell_fee(gross_amount: int) -> int:
-    return (gross_amount * STOCK_SELL_FEE_PERCENT + 50) // 100
+    return int(
+        (Decimal(gross_amount) * STOCK_SELL_FEE_PERCENT / 100).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+    )
+
+
+def calculate_guild_consensus_score(
+    consensus_scores: list[int], eligible_guild_count: int
+) -> int:
+    if eligible_guild_count < 0 or len(consensus_scores) > eligible_guild_count:
+        raise ValueError("길드 합의 점수 집계 범위가 올바르지 않습니다.")
+    if any(score < -40 or score > 40 for score in consensus_scores):
+        raise ValueError("길드 합의 점수는 -40~40 사이여야 합니다.")
+    if eligible_guild_count == 0:
+        return 0
+    weighted_total = Decimal(sum(consensus_scores)) / eligible_guild_count
+    return int(weighted_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 async def base_currency(
@@ -855,6 +884,58 @@ async def ensure_bp_schema() -> None:
              updated_at timestamptz NOT NULL DEFAULT now(),
              PRIMARY KEY (guild_id, discord_user_id)
            )""",
+        """CREATE TABLE IF NOT EXISTS bank_tier_level_requests (
+             id bigserial PRIMARY KEY,
+             guild_id text NOT NULL,
+             discord_user_id text NOT NULL,
+             requested_level integer NOT NULL CHECK (requested_level BETWEEN 0 AND 10000),
+             evidence text NOT NULL DEFAULT '',
+             status text NOT NULL DEFAULT 'pending'
+               CHECK (status IN ('pending','approved','declined')),
+             assigned_level integer CHECK (assigned_level BETWEEN 0 AND 10000),
+             reviewed_by text,
+             review_note text NOT NULL DEFAULT '',
+             created_at timestamptz NOT NULL DEFAULT now(),
+             reviewed_at timestamptz
+           )""",
+        """CREATE UNIQUE INDEX IF NOT EXISTS bank_tier_level_requests_pending_uq
+             ON bank_tier_level_requests (guild_id,discord_user_id)
+             WHERE status='pending'""",
+        """CREATE INDEX IF NOT EXISTS bank_tier_level_requests_queue_idx
+             ON bank_tier_level_requests (guild_id,status,created_at)""",
+        """CREATE TABLE IF NOT EXISTS bank_stock_guild_score_votes (
+             id bigserial PRIMARY KEY,
+             guild_id text NOT NULL,
+             target_stock_id integer NOT NULL REFERENCES bank_stocks(id),
+             voter_stock_id integer NOT NULL REFERENCES bank_stocks(id),
+             evaluation_date text NOT NULL,
+             discord_user_id text NOT NULL,
+             score integer NOT NULL CHECK (score BETWEEN -40 AND 40),
+             evidence text NOT NULL,
+             created_at timestamptz NOT NULL DEFAULT now(),
+             updated_at timestamptz NOT NULL DEFAULT now(),
+             CHECK (target_stock_id <> voter_stock_id),
+             UNIQUE (target_stock_id,evaluation_date,voter_stock_id,discord_user_id)
+           )""",
+        """CREATE INDEX IF NOT EXISTS bank_stock_guild_score_votes_target_idx
+             ON bank_stock_guild_score_votes (guild_id,target_stock_id,evaluation_date)""",
+        """CREATE TABLE IF NOT EXISTS bank_stock_opinion_requests (
+             id bigserial PRIMARY KEY,
+             guild_id text NOT NULL,
+             stock_id integer NOT NULL REFERENCES bank_stocks(id),
+             evaluation_date text NOT NULL,
+             discord_user_id text NOT NULL,
+             status text NOT NULL DEFAULT 'pending'
+               CHECK (status IN ('pending','submitted')),
+             delivery_status text NOT NULL DEFAULT 'pending'
+               CHECK (delivery_status IN ('pending','sent','failed')),
+             response text NOT NULL DEFAULT '',
+             created_at timestamptz NOT NULL DEFAULT now(),
+             submitted_at timestamptz,
+             UNIQUE (stock_id,evaluation_date,discord_user_id)
+           )""",
+        """CREATE INDEX IF NOT EXISTS bank_stock_opinion_requests_lookup_idx
+             ON bank_stock_opinion_requests (guild_id,stock_id,evaluation_date,status)""",
         """CREATE TABLE IF NOT EXISTS bank_tier_command_usage (
              guild_id text NOT NULL,
              discord_user_id text NOT NULL,
@@ -874,6 +955,8 @@ async def ensure_bp_schema() -> None:
         "ALTER TABLE bank_item_requests ADD COLUMN IF NOT EXISTS purchase_cost numeric(24,0) NOT NULL DEFAULT 0",
         "ALTER TABLE bank_item_requests ADD COLUMN IF NOT EXISTS service_fee numeric(24,0) NOT NULL DEFAULT 0",
         "ALTER TABLE bank_item_requests ADD COLUMN IF NOT EXISTS total_cost numeric(24,0) NOT NULL DEFAULT 0",
+        "ALTER TABLE bank_stock_evaluations ADD COLUMN IF NOT EXISTS eligible_guild_count integer NOT NULL DEFAULT 0",
+        "ALTER TABLE bank_stock_evaluations ADD COLUMN IF NOT EXISTS consensus_guild_count integer NOT NULL DEFAULT 0",
         "ALTER TABLE bank_tier_settings ALTER COLUMN vip_deposit_rate_bonus SET DEFAULT 0.05",
     )
     async with pool.acquire() as conn:
@@ -1816,8 +1899,90 @@ async def tier(interaction: discord.Interaction) -> None:
             f"신규 대출 기본 기간 {fmt(settings['loan_term_days'])}일"
             f" · 연장 {fmt(settings['loan_extension_days'])}일/{fmt(settings['loan_extension_limit'])}회"
             f"{vip_bonus}\n"
-            "등급은 조건 충족 시 역할과 은행 계좌에 반영되며, 캐릭터·리더보드 레벨은 관리자가 입력합니다.",
+            "등급은 조건 충족 시 역할과 은행 계좌에 반영됩니다. 캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨은 관리자가 입력합니다.",
         )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(
+    name="level-request",
+    description="캐릭터 레벨 확인을 관리자에게 요청합니다",
+)
+@app_commands.describe(
+    level="확인받을 캐릭터 레벨",
+    evidence="관리자가 확인할 수 있는 근거나 메모",
+)
+async def request_character_level(
+    interaction: discord.Interaction,
+    level: app_commands.Range[int, 0, 10000],
+    evidence: str = "",
+) -> None:
+    async def run():
+        if interaction.user.bot:
+            raise ValueError("봇 계정은 레벨을 신청할 수 없습니다.")
+        guild_id = require_guild(interaction)
+        normalized_evidence = " ".join(evidence.split())
+        if len(normalized_evidence) > 1000:
+            raise ValueError("레벨 신청 근거는 1,000자 이내로 입력하세요.")
+        async with pool.acquire() as conn:
+            request = await conn.fetchrow(
+                """INSERT INTO bank_tier_level_requests
+                     (guild_id,discord_user_id,requested_level,evidence)
+                   VALUES ($1,$2,$3,$4)
+                   ON CONFLICT DO NOTHING
+                   RETURNING id""",
+                guild_id,
+                str(interaction.user.id),
+                level,
+                normalized_evidence,
+            )
+        if not request:
+            raise ValueError("이미 처리 대기 중인 캐릭터 레벨 신청이 있습니다.")
+        await send_private(
+            interaction,
+            f"캐릭터 레벨 신청 #{request['id']}을 접수했습니다. "
+            f"신청 레벨 {fmt(level)}. 관리자가 확인 후 지정합니다.",
+        )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(
+    name="level-request-status",
+    description="내 캐릭터 레벨 신청 상태를 확인합니다",
+)
+async def character_level_request_status(
+    interaction: discord.Interaction,
+) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        async with pool.acquire() as conn:
+            request = await conn.fetchrow(
+                """SELECT id,requested_level,status,assigned_level,review_note
+                     FROM bank_tier_level_requests
+                    WHERE guild_id=$1 AND discord_user_id=$2
+                    ORDER BY created_at DESC,id DESC LIMIT 1""",
+                guild_id,
+                str(interaction.user.id),
+            )
+        if not request:
+            await send_private(interaction, "캐릭터 레벨 신청 내역이 없습니다.")
+            return
+        status_label = {
+            "pending": "대기 중",
+            "approved": "승인",
+            "declined": "거절",
+        }[request["status"]]
+        message = (
+            f"캐릭터 레벨 신청 #{request['id']} · "
+            f"신청 레벨 {fmt(request['requested_level'])} · 상태 {status_label}"
+        )
+        if request["assigned_level"] is not None:
+            message += f" · 지정 레벨 {fmt(request['assigned_level'])}"
+        if request["review_note"]:
+            message += f" · 메모: {request['review_note']}"
+        await send_private(interaction, message)
 
     await safe_command(interaction, run)
 
@@ -2123,7 +2288,8 @@ async def stock_quote(interaction: discord.Interaction, stock: str) -> None:
             evaluation = await conn.fetchrow(
                 """SELECT evaluation_date,content_score,activity_score,membership_score,
                           events_score,growth_score,influence_score,opinion_score,
-                          base_score,random_score,final_score,change_percent,
+                          base_score,random_score,final_score,eligible_guild_count,
+                          consensus_guild_count,change_percent,
                           old_price,new_price,evidence,created_by
                      FROM bank_stock_evaluations WHERE stock_id=$1 AND status='published'
                     ORDER BY evaluation_date DESC LIMIT 1""",
@@ -2165,7 +2331,8 @@ async def stock_quote(interaction: discord.Interaction, stock: str) -> None:
                 )
             else:
                 eval_text = (
-                    f"{evaluation['evaluation_date']} · 기본 {signed(evaluation['base_score'])}점 + "
+                    f"{evaluation['evaluation_date']} · 기본 {signed(evaluation['base_score'])}점 "
+                    f"(길드 합의 {evaluation['consensus_guild_count']}/{evaluation['eligible_guild_count']}) + "
                     f"무작위 {signed(evaluation['random_score'])}점 = **{signed(evaluation['final_score'])}점**\n"
                     f"콘텐츠 {signed(evaluation['content_score'])}/6 · "
                     f"활동 {signed(evaluation['activity_score'])}/6 · "
@@ -2245,6 +2412,57 @@ async def find_stock(
     if not row["listed"]:
         raise ValueError("상장 폐지된 종목입니다.")
     return row
+
+
+async def load_guild_score_summary(
+    conn: asyncpg.Connection,
+    guild_id: str,
+    target_stock_id: int,
+    evaluation_date: str,
+) -> dict[str, int]:
+    officers = await conn.fetch(
+        """SELECT s.id voter_stock_id,o.discord_user_id
+             FROM bank_stocks s
+             JOIN bank_stock_officers o ON o.stock_id=s.id
+            WHERE s.guild_id=$1 AND s.listed=true AND s.id<>$2
+            ORDER BY s.id,o.discord_user_id""",
+        guild_id,
+        target_stock_id,
+    )
+    eligible_members: dict[int, set[str]] = {}
+    for row in officers:
+        eligible_members.setdefault(int(row["voter_stock_id"]), set()).add(
+            str(row["discord_user_id"])
+        )
+    votes = await conn.fetch(
+        """SELECT voter_stock_id,discord_user_id,score
+             FROM bank_stock_guild_score_votes
+            WHERE guild_id=$1 AND target_stock_id=$2 AND evaluation_date=$3""",
+        guild_id,
+        target_stock_id,
+        evaluation_date,
+    )
+    submitted: dict[int, dict[str, int]] = {}
+    for vote in votes:
+        submitted.setdefault(int(vote["voter_stock_id"]), {})[
+            str(vote["discord_user_id"])
+        ] = int(vote["score"])
+    consensus_scores = []
+    for voter_stock_id, members in eligible_members.items():
+        member_scores = submitted.get(voter_stock_id, {})
+        if set(member_scores) != members:
+            continue
+        scores = set(member_scores.values())
+        if len(scores) == 1:
+            consensus_scores.append(scores.pop())
+    eligible_count = len(eligible_members)
+    return {
+        "base_score": calculate_guild_consensus_score(
+            consensus_scores, eligible_count
+        ),
+        "eligible_guild_count": eligible_count,
+        "consensus_guild_count": len(consensus_scores),
+    }
 
 
 async def place_order(
@@ -5432,12 +5650,12 @@ async def tier_settings_command(interaction: discord.Interaction) -> None:
 
 @bot.tree.command(
     name="tier-level",
-    description="관리자: 캐릭터·리더보드 레벨을 등록하고 등급 조건을 확인합니다",
+    description="관리자: 대기 중인 신청을 확인해 캐릭터·리더보드 레벨을 지정합니다",
 )
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(
-    member="레벨을 등록할 사용자",
-    character_level="확인한 게임 캐릭터 레벨",
+    member="레벨 신청을 승인할 사용자",
+    character_level="신청을 검토해 지정할 캐릭터 레벨",
     leaderboard_level="확인한 리더보드 봇 레벨",
 )
 async def tier_level(
@@ -5451,20 +5669,41 @@ async def tier_level(
             raise ValueError("봇 계정의 레벨은 등록할 수 없습니다.")
         guild_id = require_guild(interaction)
         async with pool.acquire() as conn:
-            await conn.execute(
-                """INSERT INTO bank_tier_member_progress
-                     (guild_id,discord_user_id,character_level,leaderboard_level,updated_by)
-                   VALUES ($1,$2,$3,$4,$5)
-                   ON CONFLICT (guild_id,discord_user_id)
-                   DO UPDATE SET character_level=EXCLUDED.character_level,
-                                 leaderboard_level=EXCLUDED.leaderboard_level,
-                                 updated_by=EXCLUDED.updated_by,updated_at=now()""",
-                guild_id,
-                str(member.id),
-                character_level,
-                leaderboard_level,
-                str(interaction.user.id),
-            )
+            async with conn.transaction():
+                request = await conn.fetchrow(
+                    """SELECT id,requested_level FROM bank_tier_level_requests
+                        WHERE guild_id=$1 AND discord_user_id=$2 AND status='pending'
+                        FOR UPDATE""",
+                    guild_id,
+                    str(member.id),
+                )
+                if not request:
+                    raise ValueError(
+                        "이 사용자에게 처리 대기 중인 캐릭터 레벨 신청이 없습니다."
+                    )
+                await conn.execute(
+                    """INSERT INTO bank_tier_member_progress
+                         (guild_id,discord_user_id,character_level,leaderboard_level,updated_by)
+                       VALUES ($1,$2,$3,$4,$5)
+                       ON CONFLICT (guild_id,discord_user_id)
+                       DO UPDATE SET character_level=EXCLUDED.character_level,
+                                     leaderboard_level=EXCLUDED.leaderboard_level,
+                                     updated_by=EXCLUDED.updated_by,updated_at=now()""",
+                    guild_id,
+                    str(member.id),
+                    character_level,
+                    leaderboard_level,
+                    str(interaction.user.id),
+                )
+                await conn.execute(
+                    """UPDATE bank_tier_level_requests
+                          SET status='approved',assigned_level=$1,reviewed_by=$2,
+                              review_note='',reviewed_at=now()
+                        WHERE id=$3""",
+                    character_level,
+                    str(interaction.user.id),
+                    request["id"],
+                )
         try:
             new_tier = await maybe_promote_eligible_member(
                 member, errors_are_fatal=True
@@ -5478,11 +5717,83 @@ async def tier_level(
         progress = await load_member_tier_progress(guild_id, str(member.id))
         await send_private(
             interaction,
-            f"<@{member.id}> 레벨 저장 완료: 캐릭터 {character_level} · "
+            f"캐릭터 레벨 신청 #{request['id']} 승인 완료 · <@{member.id}> "
+            f"신청 {fmt(request['requested_level'])} → 확인 {character_level} · "
             f"리더보드 {leaderboard_level}. 현재 등급 {TIER_NAME[new_tier]} · "
             f"기본 은행 명령 {len(set(progress['used_commands']).intersection(BASIC_TIER_USAGE_KEYS))}/5 · "
             f"완료 거래 {fmt(progress['bank_transactions'])}/10 · "
             f"벨 예금 {fmt(progress['bell_savings'])}/200,000.",
+        )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(
+    name="tier-requests",
+    description="관리자: 캐릭터 레벨 신청 대기 목록을 확인합니다",
+)
+@app_commands.checks.has_permissions(administrator=True)
+async def tier_level_requests(interaction: discord.Interaction) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT id,discord_user_id,requested_level,evidence,created_at
+                     FROM bank_tier_level_requests
+                    WHERE guild_id=$1 AND status='pending'
+                    ORDER BY created_at,id LIMIT 50""",
+                guild_id,
+            )
+        if not rows:
+            await send_private(interaction, "처리 대기 중인 캐릭터 레벨 신청이 없습니다.")
+            return
+        await send_private(
+            interaction,
+            "캐릭터 레벨 신청 대기 목록\n"
+            + "\n".join(
+                f"#{row['id']} <@{row['discord_user_id']}> · "
+                f"신청 {fmt(row['requested_level'])}"
+                + (f" · 근거: {row['evidence'][:240]}" if row["evidence"] else "")
+                for row in rows
+            ),
+        )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(
+    name="tier-request-reject",
+    description="관리자: 캐릭터 레벨 신청을 거절합니다",
+)
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(request_id="거절할 신청 번호", reason="거절 사유")
+async def reject_tier_level_request(
+    interaction: discord.Interaction,
+    request_id: app_commands.Range[int, 1, 2147483647],
+    reason: str,
+) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        note = " ".join(reason.split())
+        if not note or len(note) > 500:
+            raise ValueError("거절 사유는 1~500자로 입력하세요.")
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """UPDATE bank_tier_level_requests
+                      SET status='declined',reviewed_by=$1,review_note=$2,
+                          reviewed_at=now()
+                    WHERE id=$3 AND guild_id=$4 AND status='pending'
+                    RETURNING discord_user_id""",
+                str(interaction.user.id),
+                note,
+                request_id,
+                guild_id,
+            )
+        if not row:
+            raise ValueError("처리 대기 중인 신청 번호를 찾을 수 없습니다.")
+        await send_private(
+            interaction,
+            f"캐릭터 레벨 신청 #{request_id}을 거절했습니다. 사유: {note}",
         )
 
     await safe_command(interaction, run)
@@ -6061,6 +6372,122 @@ async def market_news(interaction: discord.Interaction) -> None:
     await safe_command(interaction, run)
 
 
+@market_group.command(
+    name="guild-score",
+    description="관계자: 소속 길드의 합의 평가 점수를 제출합니다",
+)
+@app_commands.describe(
+    representing_stock="관계자로 지정된 본인 소속 종목",
+    target_stock="평가할 다른 종목",
+    score="소속 길드가 합의한 기본 점수 (-40~40)",
+    evidence="합의 점수의 확인된 근거",
+)
+async def submit_guild_consensus_score(
+    interaction: discord.Interaction,
+    representing_stock: str,
+    target_stock: str,
+    score: app_commands.Range[int, -40, 40],
+    evidence: str,
+) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        now = datetime.now(ZoneInfo("Asia/Seoul"))
+        minute = now.hour * 60 + now.minute
+        if not 1230 <= minute < 1260:
+            raise ValueError(
+                "길드 합의 점수는 한국 시간 20:30~21:00 사이에 제출할 수 있습니다."
+            )
+        normalized_evidence = " ".join(evidence.split())
+        if not normalized_evidence or len(normalized_evidence) > 1000:
+            raise ValueError("합의 점수 근거는 1~1,000자로 입력하세요.")
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                voter_stock = await find_stock(
+                    conn, guild_id, representing_stock, lock=True
+                )
+                target = await find_stock(conn, guild_id, target_stock, lock=True)
+                if voter_stock["id"] == target["id"]:
+                    raise ValueError("자기 소속 종목에는 합의 점수를 제출할 수 없습니다.")
+                is_officer = await conn.fetchval(
+                    """SELECT 1 FROM bank_stock_officers
+                        WHERE stock_id=$1 AND discord_user_id=$2""",
+                    voter_stock["id"],
+                    str(interaction.user.id),
+                )
+                if not is_officer:
+                    raise ValueError("선택한 종목의 지정 관계자만 점수를 제출할 수 있습니다.")
+                await conn.execute(
+                    """INSERT INTO bank_stock_guild_score_votes
+                         (guild_id,target_stock_id,voter_stock_id,evaluation_date,
+                          discord_user_id,score,evidence)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7)
+                       ON CONFLICT (target_stock_id,evaluation_date,voter_stock_id,discord_user_id)
+                       DO UPDATE SET score=EXCLUDED.score,evidence=EXCLUDED.evidence,
+                                     updated_at=now()""",
+                    guild_id,
+                    target["id"],
+                    voter_stock["id"],
+                    now.date().isoformat(),
+                    str(interaction.user.id),
+                    score,
+                    normalized_evidence,
+                )
+        await send_private(
+            interaction,
+            f"{voter_stock['name']} 관계자 합의 점수를 저장했습니다: "
+            f"{target['name']} {signed(score)}점. 다른 관계자와 점수가 같아야 "
+            "해당 길드의 합의 점수로 반영됩니다.",
+        )
+
+    await safe_command(interaction, run)
+
+
+@market_group.command(
+    name="opinion-submit",
+    description="무작위 선정된 시장 의견 제출 대상자가 근거를 제출합니다",
+)
+@app_commands.describe(
+    request_id="DM으로 받은 의견 요청 번호",
+    response="근거를 포함한 의견",
+)
+async def submit_market_opinion(
+    interaction: discord.Interaction,
+    request_id: app_commands.Range[int, 1, 2147483647],
+    response: str,
+) -> None:
+    async def run():
+        if interaction.user.bot:
+            raise ValueError("봇 계정은 시장 의견을 제출할 수 없습니다.")
+        guild_id = require_guild(interaction)
+        now = datetime.now(ZoneInfo("Asia/Seoul"))
+        if now.hour * 60 + now.minute >= 1260:
+            raise ValueError("시장 의견 제출은 한국 시간 21:00까지 가능합니다.")
+        normalized_response = response.strip()
+        if not normalized_response or len(normalized_response) > 1000:
+            raise ValueError("시장 의견과 근거는 1~1,000자로 입력하세요.")
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """UPDATE bank_stock_opinion_requests
+                      SET response=$1,status='submitted',submitted_at=now()
+                    WHERE id=$2 AND guild_id=$3 AND evaluation_date=$4
+                      AND discord_user_id=$5 AND status IN ('pending','submitted')
+                    RETURNING stock_id""",
+                normalized_response,
+                request_id,
+                guild_id,
+                now.date().isoformat(),
+                str(interaction.user.id),
+            )
+        if not row:
+            raise ValueError("본인에게 배정된 오늘의 시장 의견 요청을 찾을 수 없습니다.")
+        await send_private(
+            interaction,
+            f"시장 의견 요청 #{request_id}을 접수했습니다. 관리자가 근거를 검토합니다.",
+        )
+
+    await safe_command(interaction, run)
+
+
 @market_group.command(name="rumor", description="관리자: 가상 시장 찌라시를 공지합니다")
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.choices(
@@ -6494,14 +6921,18 @@ def is_unscored_market_evaluation(row: asyncpg.Record) -> bool:
 
 
 def market_report_line(row: asyncpg.Record) -> str:
-    score_label = (
-        "점수 미등록 · 무작위 변동"
-        if is_unscored_market_evaluation(row)
-        else f"평가 {signed(row['final_score'])}점"
-    )
-    return (
+    price_line = (
         f"**{row['name']}** · {fmt(row['old_price'])} → {fmt(row['new_price'])} "
-        f"({signed(row['change_percent'])}%) · {score_label}\n{row['evidence']}"
+        f"({signed(row['change_percent'])}%)"
+    )
+    if is_unscored_market_evaluation(row):
+        return f"{price_line} · 점수 미등록 · 무작위 변동\n{market_news_content(row)}"
+    return (
+        f"{price_line} · 기본 {signed(row['base_score'])}점 + "
+        f"무작위 {signed(row['random_score'])}점 = "
+        f"최종 {signed(row['final_score'])}점\n"
+        f"길드 합의 {row['consensus_guild_count']}/{row['eligible_guild_count']}개 길드\n"
+        f"{market_news_content(row)}"
     )
 
 
@@ -6556,7 +6987,10 @@ def market_news_content(row: asyncpg.Record) -> str:
         return f"{price_line}\n점수 미등록 종목에 하루 -10%~+10% 무작위 변동을 적용했습니다."
     return (
         f"{price_line}\n"
-        f"평가 {signed(row['final_score'])}점 (콘텐츠 {signed(row['content_score'])}, "
+        f"기본 {signed(row['base_score'])}점 + 무작위 {signed(row['random_score'])}점 = "
+        f"최종 {signed(row['final_score'])}점 · 길드 합의 "
+        f"{row['consensus_guild_count']}/{row['eligible_guild_count']}개 길드\n"
+        f"세부 평가 (콘텐츠 {signed(row['content_score'])}, "
         f"활동 {signed(row['activity_score'])}, 인원 {signed(row['membership_score'])}, "
         f"사건 {signed(row['events_score'])}, 성장 {signed(row['growth_score'])}, "
         f"영향력 {signed(row['influence_score'])}, 여론 {signed(row['opinion_score'])})\n"
@@ -6572,7 +7006,216 @@ def validate_share_supply(total_shares: int, additional_shares: int) -> None:
 
 
 @market_group.command(
-    name="evaluate", description="종목의 세부 평가 점수와 근거를 등록합니다"
+    name="opinion-draw",
+    description="관리자: 오늘의 무작위 시장 의견 제출 대상 7명을 선정합니다",
+)
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(stock="의견을 수집할 종목")
+async def draw_market_opinion_sample(
+    interaction: discord.Interaction, stock: str
+) -> None:
+    async def run():
+        guild = interaction.guild
+        if guild is None:
+            raise ValueError("서버에서만 의견 표본을 선정할 수 있습니다.")
+        guild_id = require_guild(interaction)
+        now = datetime.now(ZoneInfo("Asia/Seoul"))
+        if now.hour * 60 + now.minute >= 1230:
+            raise ValueError("의견 표본은 한국 시간 20:30 전에 선정해야 합니다.")
+        evaluation_date = now.date().isoformat()
+        async with pool.acquire() as conn:
+            stock_row = await find_stock(conn, guild_id, stock)
+            existing = await conn.fetch(
+                """SELECT id,discord_user_id,delivery_status,status
+                     FROM bank_stock_opinion_requests
+                    WHERE guild_id=$1 AND stock_id=$2 AND evaluation_date=$3
+                    ORDER BY id""",
+                guild_id,
+                stock_row["id"],
+                evaluation_date,
+            )
+            if existing:
+                requests = list(existing)
+                selected_members = {}
+            else:
+                candidates = await conn.fetch(
+                    """SELECT DISTINCT a.discord_user_id
+                         FROM bank_accounts a
+                        WHERE a.guild_id=$1
+                          AND NOT EXISTS (
+                            SELECT 1
+                              FROM bank_stock_officers o
+                              JOIN bank_stocks s ON s.id=o.stock_id
+                             WHERE s.guild_id=a.guild_id
+                               AND s.listed=true
+                               AND o.discord_user_id=a.discord_user_id
+                          )""",
+                    guild_id,
+                )
+                candidate_ids = [str(candidate["discord_user_id"]) for candidate in candidates]
+        if not existing:
+            random.shuffle(candidate_ids)
+            selected_members = {}
+            for user_id in candidate_ids:
+                try:
+                    member = guild.get_member(int(user_id))
+                    if member is None:
+                        member = await guild.fetch_member(int(user_id))
+                except discord.HTTPException:
+                    continue
+                if member.bot:
+                    continue
+                selected_members[user_id] = member
+                if len(selected_members) == 7:
+                    break
+            if len(selected_members) < 7:
+                raise ValueError(
+                    "무작위 의견 표본에는 은행 계좌가 있는 실제 서버 사용자 7명이 필요합니다."
+                )
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    await conn.fetchval(
+                        "SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",
+                        guild_id,
+                        f"market-opinion:{stock_row['id']}:{evaluation_date}",
+                    )
+                    existing = await conn.fetch(
+                        """SELECT id,discord_user_id,delivery_status,status
+                             FROM bank_stock_opinion_requests
+                            WHERE guild_id=$1 AND stock_id=$2 AND evaluation_date=$3
+                            ORDER BY id""",
+                        guild_id,
+                        stock_row["id"],
+                        evaluation_date,
+                    )
+                    if existing:
+                        requests = list(existing)
+                        selected_members = {}
+                    else:
+                        requests = []
+                        for user_id in selected_members:
+                            request = await conn.fetchrow(
+                                """INSERT INTO bank_stock_opinion_requests
+                                     (guild_id,stock_id,evaluation_date,discord_user_id)
+                                   VALUES ($1,$2,$3,$4) RETURNING id,discord_user_id,
+                                         delivery_status,status""",
+                                guild_id,
+                                stock_row["id"],
+                                evaluation_date,
+                                user_id,
+                            )
+                            requests.append(request)
+        for request in requests:
+            user_id = str(request["discord_user_id"])
+            member = selected_members.get(user_id)
+            if member is None or request["delivery_status"] != "pending":
+                continue
+            request_id = int(request["id"])
+            try:
+                language = await get_user_language(member.id)
+                message = (
+                    f"오늘 {stock_row['name']} 평가의 무작위 의견 제출 대상으로 선정되었습니다. "
+                    f"서버에서 `/market opinion-submit`을 실행하고 요청 번호 `{request_id}`와 "
+                    "근거를 입력해 주세요. 의견은 다수결이 아니라 근거를 검토해 평가에 반영합니다."
+                    if language == "ko"
+                    else f"You were randomly selected to share an opinion on {stock_row['name']} today. "
+                    f"In the server, run `/market opinion-submit` with request ID `{request_id}` "
+                    "and your reasoning. Opinions are reviewed for evidence, not counted as a simple majority."
+                )
+                await member.send(message)
+                delivery_status = "sent"
+            except discord.HTTPException:
+                delivery_status = "failed"
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE bank_stock_opinion_requests SET delivery_status=$1 WHERE id=$2",
+                    delivery_status,
+                    request_id,
+                )
+            request["delivery_status"] = delivery_status
+        language = await get_user_language(interaction.user.id)
+        if language == "en":
+            text = f"Opinion sample for {stock_row['name']} · {len(requests)}/7 selected\n"
+            text += "\n".join(
+                f"#{row['id']} <@{row['discord_user_id']}> · "
+                f"{'DM sent' if row['delivery_status'] == 'sent' else 'DM failed'}"
+                for row in requests
+            )
+        else:
+            text = f"{stock_row['name']} 무작위 의견 표본 · {len(requests)}/7명 선정\n"
+            text += "\n".join(
+                f"#{row['id']} <@{row['discord_user_id']}> · "
+                f"{'DM 전송됨' if row['delivery_status'] == 'sent' else 'DM 전송 실패'}"
+                for row in requests
+            )
+        await send_private(interaction, text)
+
+    await safe_command(interaction, run)
+
+
+@market_group.command(
+    name="opinions",
+    description="관리자: 오늘 선정된 시장 의견과 제출 현황을 확인합니다",
+)
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(stock="의견을 확인할 종목")
+async def market_opinions(
+    interaction: discord.Interaction, stock: str
+) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        today = datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()
+        async with pool.acquire() as conn:
+            stock_row = await find_stock(conn, guild_id, stock)
+            rows = await conn.fetch(
+                """SELECT id,discord_user_id,status,delivery_status,response
+                     FROM bank_stock_opinion_requests
+                    WHERE guild_id=$1 AND stock_id=$2 AND evaluation_date=$3
+                    ORDER BY id""",
+                guild_id,
+                stock_row["id"],
+                today,
+            )
+        language = await get_user_language(interaction.user.id)
+        if not rows:
+            message = (
+                f"No opinion sample has been drawn for {stock_row['name']} today."
+                if language == "en"
+                else f"오늘 {stock_row['name']} 의견 표본을 아직 선정하지 않았습니다."
+            )
+        else:
+            submitted = sum(row["status"] == "submitted" for row in rows)
+            if language == "en":
+                message = (
+                    f"Today's opinions for {stock_row['name']} · "
+                    f"{submitted}/{len(rows)} submitted\n"
+                )
+                message += "\n\n".join(
+                    f"#{row['id']} <@{row['discord_user_id']}> · "
+                    f"{'Submitted' if row['status'] == 'submitted' else 'No response'}"
+                    f" · {'DM sent' if row['delivery_status'] == 'sent' else 'DM failed'}\n"
+                    f"{row['response'] or 'No opinion submitted.'}"
+                    for row in rows
+                )
+            else:
+                message = (
+                    f"오늘 {stock_row['name']} 의견 · "
+                    f"{submitted}/{len(rows)}명 제출\n"
+                )
+                message += "\n\n".join(
+                    f"#{row['id']} <@{row['discord_user_id']}> · "
+                    f"{'제출 완료' if row['status'] == 'submitted' else '미제출'}"
+                    f" · {'DM 전송됨' if row['delivery_status'] == 'sent' else 'DM 전송 실패'}\n"
+                    f"{row['response'] or '의견 미제출'}"
+                    for row in rows
+                )
+        await send_private(interaction, message)
+
+    await safe_command(interaction, run)
+
+
+@market_group.command(
+    name="evaluate", description="길드 합의 점수와 세부 평가 근거를 등록합니다"
 )
 @app_commands.checks.has_permissions(administrator=True)
 async def market_evaluate(
@@ -6594,12 +7237,7 @@ async def market_evaluate(
             raise ValueError(
                 "평가는 한국 시간 20:30~21:00 사이에만 등록할 수 있습니다."
             )
-        scores = [content, activity, membership, events, growth, influence, opinion]
-        base_score = sum(scores)
         random_score = random.randint(-10, 10)
-        final_score = base_score + random_score
-        low, high = evaluation_change_range(final_score)
-        change = random.randint(low, high) if low != high else low
         date = now.date().isoformat()
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -6613,6 +7251,13 @@ async def market_evaluate(
                     raise ValueError(
                         "해당 길드의 지정 관계자는 자기 종목 평가에 참여할 수 없습니다."
                     )
+                guild_scores = await load_guild_score_summary(
+                    conn, guild_id, int(row["id"]), date
+                )
+                base_score = guild_scores["base_score"]
+                final_score = base_score + random_score
+                low, high = evaluation_change_range(final_score)
+                change = random.randint(low, high) if low != high else low
                 new_price = (
                     row["current_price"]
                     if change == 0
@@ -6624,14 +7269,17 @@ async def market_evaluate(
                     """INSERT INTO bank_stock_evaluations
                          (guild_id,stock_id,evaluation_date,content_score,activity_score,membership_score,
                           events_score,growth_score,influence_score,opinion_score,base_score,random_score,
-                          final_score,change_percent,old_price,new_price,evidence,status,created_by)
-                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'pending',$18)
+                          final_score,change_percent,old_price,new_price,evidence,
+                          eligible_guild_count,consensus_guild_count,status,created_by)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,'pending',$20)
                        ON CONFLICT (stock_id,evaluation_date) DO UPDATE SET content_score=EXCLUDED.content_score,
                          activity_score=EXCLUDED.activity_score,membership_score=EXCLUDED.membership_score,
                          events_score=EXCLUDED.events_score,growth_score=EXCLUDED.growth_score,
                          influence_score=EXCLUDED.influence_score,opinion_score=EXCLUDED.opinion_score,
                          base_score=EXCLUDED.base_score,random_score=EXCLUDED.random_score,
-                         final_score=EXCLUDED.final_score,change_percent=EXCLUDED.change_percent,
+                          final_score=EXCLUDED.final_score,change_percent=EXCLUDED.change_percent,
+                          eligible_guild_count=EXCLUDED.eligible_guild_count,
+                          consensus_guild_count=EXCLUDED.consensus_guild_count,
                          old_price=EXCLUDED.old_price,new_price=EXCLUDED.new_price,evidence=EXCLUDED.evidence,
                          status='pending',created_by=EXCLUDED.created_by,created_at=now(),published_at=NULL
                        RETURNING id""",
@@ -6652,11 +7300,17 @@ async def market_evaluate(
                     row["current_price"],
                     new_price,
                     evidence,
+                    guild_scores["eligible_guild_count"],
+                    guild_scores["consensus_guild_count"],
                     str(interaction.user.id),
                 )
         await send_private(
             interaction,
-            f"**{row['name']} 평가 저장**\n기본 {base_score}점 + 무작위 {signed(random_score)}점 = 최종 {final_score}점 · 변동률 {signed(change)}% · 기준가 {fmt(row['current_price'])} → {fmt(new_price)}\n21:00 시세 공지 예정. 평가 #{ev['id']}.",
+            f"**{row['name']} 평가 저장**\n길드 합의 기본 {base_score}점 "
+            f"({guild_scores['consensus_guild_count']}/{guild_scores['eligible_guild_count']}개 길드 합의) "
+            f"+ 무작위 {signed(random_score)}점 = 최종 {final_score}점 · "
+            f"변동률 {signed(change)}% · 기준가 {fmt(row['current_price'])} → {fmt(new_price)}\n"
+            f"21:00 시세 공지 예정. 평가 #{ev['id']}.",
         )
 
     await safe_command(interaction, run)
@@ -6678,7 +7332,8 @@ async def market_publish(
                 rows = await conn.fetch(
                     """SELECT e.id,e.stock_id,s.name,e.old_price,e.new_price,e.content_score,e.activity_score,
                               e.membership_score,e.events_score,e.growth_score,e.influence_score,e.opinion_score,
-                              e.base_score,e.random_score,e.final_score,e.change_percent,e.evidence,e.created_by
+                              e.base_score,e.random_score,e.final_score,e.eligible_guild_count,
+                              e.consensus_guild_count,e.change_percent,e.evidence,e.created_by
                          FROM bank_stock_evaluations e JOIN bank_stocks s ON s.id=e.stock_id
                         WHERE e.guild_id=$1 AND e.evaluation_date=$2 AND e.status='pending'
                           AND ($3::text IS NULL OR lower(trim(s.name))=lower(trim($3)))
@@ -7448,7 +8103,8 @@ async def publish_market_day(guild_id: str, run_date: str) -> list[asyncpg.Recor
             rows = await conn.fetch(
                 """SELECT e.id,e.stock_id,s.name,e.old_price,e.new_price,e.content_score,e.activity_score,
                           e.membership_score,e.events_score,e.growth_score,e.influence_score,e.opinion_score,
-                          e.base_score,e.random_score,e.final_score,e.change_percent,e.evidence,e.created_by
+                          e.base_score,e.random_score,e.final_score,e.eligible_guild_count,
+                          e.consensus_guild_count,e.change_percent,e.evidence,e.created_by
                      FROM bank_stock_evaluations e JOIN bank_stocks s ON s.id=e.stock_id
                     WHERE e.guild_id=$1 AND e.evaluation_date=$2 AND e.status='pending'
                     ORDER BY lower(s.name),s.name FOR UPDATE OF e""",
@@ -7585,6 +8241,8 @@ def organize_command_categories(tree: app_commands.CommandTree) -> None:
         "leaderboard",
         "lounge",
         "guild-gold",
+        "level-request",
+        "level-request-status",
     ):
         move_tree_command(name, categories["profile"])
     for name in ("transfer", "exchange", "deposit"):
@@ -7597,6 +8255,8 @@ def organize_command_categories(tree: app_commands.CommandTree) -> None:
         "supply",
         "tier-benefits",
         "tier-level",
+        "tier-requests",
+        "tier-request-reject",
         "lounge-channel",
     ):
         move_tree_command(name, categories["admin"])

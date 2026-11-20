@@ -38,6 +38,9 @@ STATIC_EN = {
     "활성 재화가 없습니다.": "There are no active currencies.",
     "보유 중인 가상주식이 없습니다.": "You do not hold any virtual stocks.",
     "대출 내역이 없습니다.": "You have no loan history.",
+    "캐릭터 레벨 신청 내역이 없습니다.": "You have no character level requests.",
+    "처리 대기 중인 캐릭터 레벨 신청이 없습니다.": "There are no character level requests awaiting review.",
+    "캐릭터 레벨 신청 대기 목록": "Pending character level requests",
     "거래 내역이 없습니다.": "You have no transaction history.",
     "등록된 계좌가 없습니다.": "No registered accounts were found.",
     "미체결 주문이 없습니다.": "You have no open orders.",
@@ -105,6 +108,12 @@ STATIC_EN = {
     "현재 상태에서 해당 의뢰 상태로 변경할 수 없습니다.": "This request cannot be moved to that status.",
     "텍스트 채널을 찾지 못했습니다. 자동완성 목록에서 선택하거나 채널 이름을 확인해 주세요.": "Text channel not found. Select one from autocomplete or check the channel name.",
     "해당 길드의 지정 관계자는 자기 종목 평가에 참여할 수 없습니다.": "A designated stock officer cannot evaluate their own stock.",
+    "봇 계정은 레벨을 신청할 수 없습니다.": "Bot accounts cannot request a level.",
+    "레벨 신청 근거는 1,000자 이내로 입력하세요.": "Level request evidence must be 1,000 characters or fewer.",
+    "이미 처리 대기 중인 캐릭터 레벨 신청이 있습니다.": "You already have a character level request awaiting review.",
+    "이 사용자에게 처리 대기 중인 캐릭터 레벨 신청이 없습니다.": "This member has no character level request awaiting review.",
+    "거절 사유는 1~500자로 입력하세요.": "The rejection reason must be 1–500 characters.",
+    "처리 대기 중인 신청 번호를 찾을 수 없습니다.": "No pending request with that ID was found.",
     "오늘 공지할 미게시 평가가 없습니다.": "There are no unpublished evaluations to announce today.",
     "같은 이름의 종목이 이미 있습니다.": "A stock with that name already exists.",
     "아이템 이름을 입력하세요.": "Enter an item name.",
@@ -331,6 +340,49 @@ LABEL_EN = (
 PATTERNS = [
     (
         re.compile(
+            r"^캐릭터 레벨 신청 #(?P<id>\d+)을 접수했습니다\. 신청 레벨 "
+            r"(?P<level>[\d,]+)\. 관리자가 확인 후 지정합니다\.$",
+            re.S,
+        ),
+        lambda m: f"Character level request #{m['id']} submitted for level {m['level']}. An administrator will verify and assign it.",
+    ),
+    (
+        re.compile(
+            r"^캐릭터 레벨 신청 #(?P<id>\d+) · 신청 레벨 (?P<requested>[\d,]+) · "
+            r"상태 (?P<status>대기 중|승인|거절)"
+            r"(?: · 지정 레벨 (?P<assigned>[\d,]+))?"
+            r"(?: · 메모: (?P<note>.*))?$",
+            re.S,
+        ),
+        lambda m: f"Character level request #{m['id']} · requested {m['requested']} · "
+        f"{'pending' if m['status'] == '대기 중' else 'approved' if m['status'] == '승인' else 'declined'}"
+        + (f" · assigned {m['assigned']}" if m["assigned"] else "")
+        + (f" · note: {m['note']}" if m["note"] else ""),
+    ),
+    (
+        re.compile(
+            r"^캐릭터 레벨 신청 #(?P<id>\d+) 승인 완료 · <@(?P<user>\d+)> "
+            r"신청 (?P<requested>[\d,]+) → 확인 (?P<confirmed>[\d,]+) · "
+            r"리더보드 (?P<leaderboard>[\d,]+)\. 현재 등급 (?P<tier>.+) · "
+            r"기본 은행 명령 (?P<commands>\d+)/5 · 완료 거래 "
+            r"(?P<transactions>[\d,]+)/10 · 벨 예금 (?P<savings>[\d,]+)/200,000\.$",
+            re.S,
+        ),
+        lambda m: f"Approved character level request #{m['id']} for <@{m['user']}> · "
+        f"requested {m['requested']} → verified {m['confirmed']} · "
+        f"leaderboard {m['leaderboard']}. Current tier {m['tier']} · "
+        f"basic bank commands {m['commands']}/5 · completed transactions "
+        f"{m['transactions']}/10 · Bell savings {m['savings']}/200,000.",
+    ),
+    (
+        re.compile(
+            r"^캐릭터 레벨 신청 #(?P<id>\d+)을 거절했습니다\. 사유: (?P<reason>.*)$",
+            re.S,
+        ),
+        lambda m: f"Declined character level request #{m['id']}. Reason: {m['reason']}",
+    ),
+    (
+        re.compile(
             r"^\*\*(?P<stock>.+)\*\* · (?P<side>매수|매도) 주문 #(?P<id>\d+)\n"
             r"(?P<shares>[\d,]+)주 · 지정가 (?P<price>[\d,]+) · "
             r"체결 (?P<filled>[\d,]+)주 · 대기 (?P<remaining>[\d,]+)주$",
@@ -385,7 +437,7 @@ PATTERNS = [
     ),
     (
         re.compile(
-            r"^등급: \*\*(?P<tier>.+?)\*\* · 신용점수 (?P<score>\d+)/100\n혜택: (?P<benefits>.+)\n관리자 확인 레벨: 캐릭터 (?P<character_level>[\d,]+) · 리더보드 (?P<leaderboard_level>[\d,]+)\n은행 이용: 기본 명령 (?P<commands>\d+)/5 · 완료 거래 (?P<transactions>[\d,]+)/10 · 벨 예금 (?P<savings>[\d,]+)/200,000\n신용대출 한도 (?P<limit>[\d,]+)벨 · 사용 (?P<used>[\d,]+)벨 · 남은 한도 (?P<available>[\d,]+)벨\n아이템 보관함 (?P<stored>[\d,]+)/(?P<capacity>[\d,]+)개 · 신규 대출 기본 기간 (?P<term>[\d,]+)일 · 연장 (?P<extension_days>[\d,]+)일/(?P<extension_count>[\d,]+)회(?P<vip>\nVIP 예금 추가 이율: \+(?P<vip_rate>.+)%p)?\n등급은 조건 충족 시 역할과 은행 계좌에 반영되며, 캐릭터·리더보드 레벨은 관리자가 입력합니다\.$",
+            r"^등급: \*\*(?P<tier>.+?)\*\* · 신용점수 (?P<score>\d+)/100\n혜택: (?P<benefits>.+)\n관리자 확인 레벨: 캐릭터 (?P<character_level>[\d,]+) · 리더보드 (?P<leaderboard_level>[\d,]+)\n은행 이용: 기본 명령 (?P<commands>\d+)/5 · 완료 거래 (?P<transactions>[\d,]+)/10 · 벨 예금 (?P<savings>[\d,]+)/200,000\n신용대출 한도 (?P<limit>[\d,]+)벨 · 사용 (?P<used>[\d,]+)벨 · 남은 한도 (?P<available>[\d,]+)벨\n아이템 보관함 (?P<stored>[\d,]+)/(?P<capacity>[\d,]+)개 · 신규 대출 기본 기간 (?P<term>[\d,]+)일 · 연장 (?P<extension_days>[\d,]+)일/(?P<extension_count>[\d,]+)회(?P<vip>\nVIP 예금 추가 이율: \+(?P<vip_rate>.+)%p)?\n등급은 조건 충족 시 역할과 은행 계좌에 반영됩니다\. 캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨은 관리자가 입력합니다\.$",
             re.S,
         ),
         lambda m: _translate_tier(m),
@@ -880,7 +932,7 @@ def _translate_tier(match: re.Match) -> str:
     )
     if match["vip_rate"]:
         output += f"\nVIP additional deposit rate: +{match['vip_rate']} percentage points"
-    return output + "\nThe bot assigns tier roles when requirements are met; administrators enter verified levels."
+    return output + "\nThe bot assigns tier roles when requirements are met. Users request character levels for administrator verification and assignment; administrators enter leaderboard levels."
 
 
 def _translate_market_report(rows: str) -> str:
@@ -936,6 +988,14 @@ def _translate_transaction_description(description: str) -> str:
 
 def _translate_rows(rows: str) -> str:
     line_patterns = [
+        (
+            re.compile(
+                r"^#(?P<id>\d+) <@(?P<user>\d+)> · 신청 (?P<level>[\d,]+)"
+                r"(?: · 근거: (?P<evidence>.*))?$"
+            ),
+            lambda m: f"#{m['id']} <@{m['user']}> · requested {m['level']}"
+            + (f" · evidence: {m['evidence']}" if m["evidence"] else ""),
+        ),
         (
             re.compile(
                 r"^\*\*(?P<stock>.+?)\*\* · #(?P<id>\d+) (?P<side>매수|매도) · 지정가 (?P<price>[\d,]+)$"

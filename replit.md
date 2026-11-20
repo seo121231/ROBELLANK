@@ -36,12 +36,13 @@ Discord 서버에서 가상 통화·계좌와 길드 가상주식 시장을 운�
 - Buy order funds are escrowed; open orders are refunded when cancelled or at the daily market close.
 - Guild stocks are found by unique display name rather than ticker; trades and holdings remain linked by immutable internal stock IDs, and stock listings carry a user-facing description.
 - Discord tier roles are assigned manually by server administrators; the bot must never grant or change roles. New bank accounts start at 50 credit points.
+- Character levels are submitted by users and verified and assigned by administrators; leaderboard levels remain administrator-entered.
 - Game currency is verified by an administrator in-game and then issued to the bank through the confirmed mint action in `/admin`; users do not self-register currency balances.
 
 ## Product
 
 - Server-scoped bank accounts, wallet/deposit balances, transfers, currency exchange, daily interest, approval-based loans, and transaction history.
-- Guild stock listings tracked by name, detailed issuer descriptions and quotes, user-to-user limit orders, portfolios, 8% sell fees, daily score-based price changes, and -10%~+10% random changes for stocks without an evaluation.
+- Guild stock listings tracked by name, detailed issuer descriptions and quotes, user-to-user limit orders, portfolios, 7.5% sell fees, daily score-based price changes, and -10%~+10% random changes for stocks without an evaluation.
 - Administrator controls for currencies, account freezes, money supply, loans, listings, share issuance, scoring, and announcements.
 
 ## User preferences

@@ -13,22 +13,44 @@ class FakeConnection:
     def __init__(self):
         self.language = None
         self.execute_args = None
+        self.execute_calls = []
         self.fetch_rows = []
         self.fetch_query = None
         self.fetch_args = None
+        self.fetchrow_result = None
+        self.fetchrow_query = None
+        self.fetchrow_args = None
 
     async def fetchval(self, query, user_id):
         self.fetch_user_id = user_id
         return self.language
 
-    async def execute(self, query, user_id, language):
-        self.execute_args = (user_id, language)
-        self.language = language
+    async def execute(self, query, *args):
+        self.execute_args = args
+        self.execute_calls.append((query, *args))
+        if len(args) >= 2:
+            self.language = args[1]
+
+    async def fetchrow(self, query, *args):
+        self.fetchrow_query = query
+        self.fetchrow_args = args
+        return self.fetchrow_result
 
     async def fetch(self, query, *args):
         self.fetch_query = query
         self.fetch_args = args
         return self.fetch_rows
+
+    def transaction(self):
+        return FakeTransaction()
+
+
+class FakeTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return False
 
 
 class FakeAcquire:
@@ -165,10 +187,98 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main.credit_loan_limit(100), 200_000)
         self.assertEqual(main.credit_loan_limit(50, 75_000), 175_000)
 
-    def test_stock_sell_fee_is_eight_percent_rounded_to_nearest_bell(self):
-        self.assertEqual(main.calculate_stock_sell_fee(10_000), 800)
+    def test_stock_sell_fee_is_seven_point_five_percent_rounded_to_nearest_bell(self):
+        self.assertEqual(main.calculate_stock_sell_fee(10_000), 750)
         self.assertEqual(main.calculate_stock_sell_fee(6), 0)
         self.assertEqual(main.calculate_stock_sell_fee(7), 1)
+        self.assertEqual(main.calculate_stock_sell_fee(200), 15)
+
+    def test_character_level_flow_has_user_request_and_admin_review_commands(self):
+        request = main.ACTION_COMMANDS_BY_PATH["profile level-request"]
+        status = main.ACTION_COMMANDS_BY_PATH["profile level-request-status"]
+        review = main.ACTION_COMMANDS_BY_PATH["admin tier-level"]
+        queue = main.ACTION_COMMANDS_BY_PATH["admin tier-requests"]
+        reject = main.ACTION_COMMANDS_BY_PATH["admin tier-request-reject"]
+
+        self.assertEqual([item.name for item in request.parameters], ["level", "evidence"])
+        self.assertFalse(request.checks)
+        self.assertFalse(status.parameters)
+        self.assertTrue(review.checks)
+        self.assertTrue(queue.checks)
+        self.assertTrue(reject.checks)
+        self.assertIn("profile level-request", main.ACTION_COMMANDS_BY_PATH)
+
+    async def test_member_can_submit_one_character_level_request(self):
+        pool = FakePool()
+        pool.connection.fetchrow_result = {"id": 44}
+        interaction = SimpleNamespace(user=SimpleNamespace(id=123, bot=False))
+
+        async def run_safe_command(_interaction, action):
+            await action()
+
+        with (
+            patch.object(main, "pool", pool, create=True),
+            patch.object(main, "require_guild", return_value="987"),
+            patch.object(main, "safe_command", new=run_safe_command),
+            patch.object(main, "send_private", new=AsyncMock()) as send_private,
+        ):
+            await main.request_character_level(interaction, 80, "  in-game screenshot  ")
+
+        self.assertIn("INSERT INTO bank_tier_level_requests", pool.connection.fetchrow_query)
+        self.assertEqual(pool.connection.fetchrow_args, ("987", "123", 80, "in-game screenshot"))
+        send_private.assert_awaited_once_with(
+            interaction,
+            "캐릭터 레벨 신청 #44을 접수했습니다. 신청 레벨 80. 관리자가 확인 후 지정합니다.",
+        )
+
+    async def test_admin_can_only_assign_levels_for_a_pending_request(self):
+        pool = FakePool()
+        pool.connection.fetchrow_result = {"id": 44, "requested_level": 80}
+        interaction = SimpleNamespace(user=SimpleNamespace(id=999))
+        member = SimpleNamespace(id=123, bot=False)
+        progress = {
+            "used_commands": set(),
+            "bank_transactions": 0,
+            "bell_savings": 0,
+        }
+
+        async def run_safe_command(_interaction, action):
+            await action()
+
+        with (
+            patch.object(main, "pool", pool, create=True),
+            patch.object(main, "require_guild", return_value="987"),
+            patch.object(main, "safe_command", new=run_safe_command),
+            patch.object(main, "maybe_promote_eligible_member", new=AsyncMock(return_value="gold")),
+            patch.object(main, "load_member_tier_progress", new=AsyncMock(return_value=progress)),
+            patch.object(main, "send_private", new=AsyncMock()) as send_private,
+        ):
+            await main.tier_level(interaction, member, 78, 25)
+
+        self.assertIn("status='pending'", pool.connection.fetchrow_query)
+        self.assertEqual(len(pool.connection.execute_calls), 2)
+        self.assertIn("bank_tier_member_progress", pool.connection.execute_calls[0][0])
+        self.assertIn("status='approved'", pool.connection.execute_calls[1][0])
+        send_private.assert_awaited_once()
+        self.assertIn("신청 80 → 확인 78", send_private.await_args.args[1])
+
+    async def test_admin_cannot_assign_a_character_level_without_a_request(self):
+        pool = FakePool()
+        interaction = SimpleNamespace(user=SimpleNamespace(id=999))
+        member = SimpleNamespace(id=123, bot=False)
+
+        async def run_safe_command(_interaction, action):
+            await action()
+
+        with (
+            patch.object(main, "pool", pool, create=True),
+            patch.object(main, "require_guild", return_value="987"),
+            patch.object(main, "safe_command", new=run_safe_command),
+        ):
+            with self.assertRaisesRegex(ValueError, "처리 대기 중인 캐릭터 레벨 신청"):
+                await main.tier_level(interaction, member, 78, 25)
+
+        self.assertEqual(pool.connection.execute_calls, [])
 
     async def test_buy_and_sell_commands_share_stock_order_submission(self):
         interaction = SimpleNamespace(user=SimpleNamespace(id=123))
@@ -261,6 +371,52 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             main.evaluation_change_range(51)
 
+    def test_guild_consensus_scores_have_equal_40_over_n_weight(self):
+        self.assertEqual(main.calculate_guild_consensus_score([40, -20], 4), 5)
+        self.assertEqual(main.calculate_guild_consensus_score([1], 2), 1)
+        self.assertEqual(main.calculate_guild_consensus_score([], 0), 0)
+        command = main.ACTION_COMMANDS_BY_PATH["market guild-score"]
+        self.assertEqual(
+            [parameter.name for parameter in command.parameters],
+            ["representing_stock", "target_stock", "score", "evidence"],
+        )
+        self.assertFalse(command.checks)
+        with self.assertRaises(ValueError):
+            main.calculate_guild_consensus_score([40, 0], 1)
+        with self.assertRaises(ValueError):
+            main.calculate_guild_consensus_score([41], 1)
+
+    async def test_guild_consensus_counts_only_unanimous_representative_pairs(self):
+        class SequenceConnection:
+            def __init__(self):
+                self.responses = [
+                    [
+                        {"voter_stock_id": 10, "discord_user_id": "a"},
+                        {"voter_stock_id": 10, "discord_user_id": "b"},
+                        {"voter_stock_id": 11, "discord_user_id": "c"},
+                        {"voter_stock_id": 11, "discord_user_id": "d"},
+                    ],
+                    [
+                        {"voter_stock_id": 10, "discord_user_id": "a", "score": 40},
+                        {"voter_stock_id": 10, "discord_user_id": "b", "score": 40},
+                        {"voter_stock_id": 11, "discord_user_id": "c", "score": 20},
+                        {"voter_stock_id": 11, "discord_user_id": "d", "score": -20},
+                    ],
+                ]
+
+            async def fetch(self, *_args):
+                return self.responses.pop(0)
+
+        summary = await main.load_guild_score_summary(
+            SequenceConnection(), "guild", 99, "2026-11-20"
+        )
+
+        self.assertEqual(summary, {
+            "base_score": 20,
+            "eligible_guild_count": 2,
+            "consensus_guild_count": 1,
+        })
+
     def test_unscored_market_changes_allow_both_ten_percent_bounds(self):
         with patch("main.random.randint", side_effect=[-10, 10]) as choose_change:
             self.assertEqual(main.unscored_market_change(), -10)
@@ -348,6 +504,8 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             "profile register",
             "profile balance",
             "profile history",
+            "profile level-request",
+            "profile level-request-status",
             "savings currencies",
             "savings transfer",
             "savings exchange",
@@ -369,6 +527,10 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             "admin market create",
             "admin market evaluate",
             "admin market publish",
+            "market guild-score",
+            "admin tier-level",
+            "admin tier-requests",
+            "admin tier-request-reject",
             "market news",
             "admin currency create",
             "admin currency setrate",

@@ -243,6 +243,33 @@ export const tierMemberProgress = pgTable(
   ],
 );
 
+export const tierLevelRequests = pgTable(
+  "bank_tier_level_requests",
+  {
+    id: serial("id").primaryKey(),
+    guildId: text("guild_id").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    requestedLevel: integer("requested_level").notNull(),
+    evidence: text("evidence").notNull().default(""),
+    status: text("status").notNull().default("pending"),
+    assignedLevel: integer("assigned_level"),
+    reviewedBy: text("reviewed_by"),
+    reviewNote: text("review_note").notNull().default(""),
+    createdAt: createdAt(),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("bank_tier_level_requests_pending_uq")
+      .on(table.guildId, table.discordUserId)
+      .where(sql`status = 'pending'`),
+    index("bank_tier_level_requests_queue_idx").on(
+      table.guildId,
+      table.status,
+      table.createdAt,
+    ),
+  ],
+);
+
 export const tierCommandUsage = pgTable(
   "bank_tier_command_usage",
   {
@@ -506,6 +533,72 @@ export const stockOfficers = pgTable(
   ],
 );
 
+export const stockGuildScoreVotes = pgTable(
+  "bank_stock_guild_score_votes",
+  {
+    id: serial("id").primaryKey(),
+    guildId: text("guild_id").notNull(),
+    targetStockId: integer("target_stock_id")
+      .notNull()
+      .references(() => stocks.id),
+    voterStockId: integer("voter_stock_id")
+      .notNull()
+      .references(() => stocks.id),
+    evaluationDate: text("evaluation_date").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    score: integer("score").notNull(),
+    evidence: text("evidence").notNull(),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("bank_stock_guild_score_votes_submission_uq").on(
+      table.targetStockId,
+      table.evaluationDate,
+      table.voterStockId,
+      table.discordUserId,
+    ),
+    index("bank_stock_guild_score_votes_target_idx").on(
+      table.guildId,
+      table.targetStockId,
+      table.evaluationDate,
+    ),
+  ],
+);
+
+export const stockOpinionRequests = pgTable(
+  "bank_stock_opinion_requests",
+  {
+    id: serial("id").primaryKey(),
+    guildId: text("guild_id").notNull(),
+    stockId: integer("stock_id")
+      .notNull()
+      .references(() => stocks.id),
+    evaluationDate: text("evaluation_date").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    status: text("status").notNull().default("pending"),
+    deliveryStatus: text("delivery_status").notNull().default("pending"),
+    response: text("response").notNull().default(""),
+    createdAt: createdAt(),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("bank_stock_opinion_requests_stock_date_user_uq").on(
+      table.stockId,
+      table.evaluationDate,
+      table.discordUserId,
+    ),
+    index("bank_stock_opinion_requests_lookup_idx").on(
+      table.guildId,
+      table.stockId,
+      table.evaluationDate,
+      table.status,
+    ),
+  ],
+);
+
 export const evaluations = pgTable(
   "bank_stock_evaluations",
   {
@@ -525,6 +618,8 @@ export const evaluations = pgTable(
     baseScore: integer("base_score").notNull(),
     randomScore: integer("random_score").notNull(),
     finalScore: integer("final_score").notNull(),
+    eligibleGuildCount: integer("eligible_guild_count").notNull().default(0),
+    consensusGuildCount: integer("consensus_guild_count").notNull().default(0),
     changePercent: integer("change_percent").notNull(),
     oldPrice: integer("old_price").notNull(),
     newPrice: integer("new_price").notNull(),
