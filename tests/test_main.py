@@ -1337,9 +1337,87 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(channel_command.checks), 1)
 
-    async def test_currency_autocomplete_shows_symbol_and_returns_canonical_name(self):
+    async def test_base_currency_uses_bell_b_and_normalizes_old_label(self):
+        class CurrencyConnection:
+            def __init__(self, results):
+                self.results = list(results)
+                self.calls = []
+
+            async def fetchrow(self, query, *args):
+                self.calls.append((query, args))
+                return self.results.pop(0)
+
+        legacy = {
+            "id": 17,
+            "name": "벨",
+            "symbol": "벨",
+            "exchange_value": 1,
+            "deposit_rate": 0.2,
+            "loan_rate": 0,
+            "is_base": True,
+            "active": True,
+        }
+        canonical = {**legacy, "name": "bell", "symbol": "B"}
+        conn = CurrencyConnection([legacy, canonical])
+
+        result = await main.base_currency(conn, "123")
+
+        self.assertEqual((result["id"], result["name"], result["symbol"]), (17, "bell", "B"))
+        self.assertIn("NOT EXISTS", conn.calls[1][0])
+        self.assertEqual(conn.calls[1][1], (17, "bell", "B"))
+
+    async def test_new_guild_base_currency_defaults_to_bell_b(self):
+        class CurrencyConnection:
+            def __init__(self, result):
+                self.results = [None, result]
+                self.calls = []
+
+            async def fetchrow(self, query, *args):
+                self.calls.append((query, args))
+                return self.results.pop(0)
+
+        canonical = {
+            "id": 17,
+            "name": "bell",
+            "symbol": "B",
+            "exchange_value": 1,
+            "deposit_rate": 0.2,
+            "loan_rate": 0,
+            "is_base": True,
+            "active": True,
+        }
+        conn = CurrencyConnection(canonical)
+
+        result = await main.base_currency(conn, "123")
+
+        self.assertEqual((result["name"], result["symbol"]), ("bell", "B"))
+        self.assertIn("VALUES ($1,'bell','B'", conn.calls[1][0])
+
+    async def test_get_currency_accepts_bell_name_symbol_and_legacy_alias(self):
         pool = FakePool()
-        pool.connection.fetch_rows = [{"name": "벨", "symbol": "BELL"}]
+        pool.connection.fetchrow_result = {
+            "id": 17,
+            "name": "bell",
+            "symbol": "B",
+            "exchange_value": 1,
+            "deposit_rate": 0.2,
+            "loan_rate": 0,
+            "is_base": True,
+            "active": True,
+        }
+
+        for search in ("bell", "B", "벨"):
+            with self.subTest(search=search):
+                currency = await main.get_currency(pool.connection, "123", search)
+                self.assertEqual(currency["name"], "bell")
+
+        query = pool.connection.fetchrow_query
+        self.assertIn("upper(symbol)=upper($2)", query)
+        self.assertIn("lower($2) IN ('bell','벨')", query)
+
+    async def test_currency_autocomplete_finds_bell_by_name_or_symbol(self):
+        pool = FakePool()
+        pool.connection.fetch_rows = [{"name": "bell", "symbol": "B"}]
         interaction = SimpleNamespace(
             guild_id=123,
             user=SimpleNamespace(id=456),
@@ -1347,9 +1425,32 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch.object(main, "pool", pool, create=True):
-            choices = await main.currency_autocomplete(interaction, "bell")
+            choices = await main.currency_autocomplete(interaction, "B")
 
-        self.assertEqual([(choice.name, choice.value) for choice in choices], [("벨 · BELL", "벨")])
+        self.assertEqual(
+            [(choice.name, choice.value) for choice in choices],
+            [("Bell · B", "bell")],
+        )
+        self.assertEqual(pool.connection.fetch_args, ("123", "B"))
+        self.assertIn("symbol ILIKE", pool.connection.fetch_query)
+
+    async def test_credit_loan_autocomplete_accepts_bell_and_b(self):
+        pool = FakePool()
+        pool.connection.fetch_rows = [{"name": "bell", "symbol": "B"}]
+        interaction = SimpleNamespace(
+            guild_id=123,
+            user=SimpleNamespace(id=456),
+            locale=main.discord.Locale.korean,
+        )
+
+        with patch.object(main, "pool", pool, create=True):
+            choices = await main.credit_loan_currency_autocomplete(interaction, "bell")
+
+        self.assertEqual(
+            [(choice.name, choice.value) for choice in choices],
+            [("Bell · B", "bell")],
+        )
+        self.assertIn("lower(name) IN ('bell','벨')", pool.connection.fetch_query)
         self.assertEqual(pool.connection.fetch_args, ("123", "bell"))
 
     async def test_order_autocomplete_only_suggests_the_current_users_open_orders(self):

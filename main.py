@@ -29,6 +29,8 @@ pool: asyncpg.Pool
 
 ADMIN_DESCRIPTION_PREFIX = "Admin only · "
 BANK_GOLD = 0xD7B43B
+BELL_CURRENCY_NAME = "bell"
+BELL_CURRENCY_SYMBOL = "B"
 MESSAGE_CHUNK_LIMIT = 1800
 CATEGORY_PAGE_SIZE = 25
 HELP_PAGE_SIZE = 12
@@ -750,11 +752,30 @@ async def base_currency(
         guild_id,
     )
     if row:
+        if str(row["name"]).strip().casefold() == "벨":
+            normalized = await conn.fetchrow(
+                """UPDATE bank_currencies AS legacy
+                      SET name=$2,symbol=$3
+                    WHERE legacy.id=$1
+                      AND NOT EXISTS (
+                        SELECT 1 FROM bank_currencies AS existing
+                         WHERE existing.guild_id=legacy.guild_id
+                           AND lower(existing.name)=lower($2)
+                           AND existing.id<>legacy.id
+                      )
+                    RETURNING id,name,symbol,exchange_value,deposit_rate,loan_rate,
+                              is_base,active""",
+                row["id"],
+                BELL_CURRENCY_NAME,
+                BELL_CURRENCY_SYMBOL,
+            )
+            if normalized:
+                row = normalized
         return row
     return await conn.fetchrow(
         """INSERT INTO bank_currencies
              (guild_id,name,symbol,exchange_value,deposit_rate,loan_rate,is_base,active)
-           VALUES ($1,'벨','벨',1,0.2,0,true,true)
+           VALUES ($1,'bell','B',1,0.2,0,true,true)
            ON CONFLICT (guild_id,name) DO UPDATE SET active=true,is_base=true
            RETURNING id,name,symbol,exchange_value,deposit_rate,loan_rate,is_base,active""",
         guild_id,
@@ -829,7 +850,21 @@ async def get_currency(
     row = await conn.fetchrow(
         f"""SELECT id,name,symbol,exchange_value,deposit_rate,loan_rate,is_base,active
              FROM bank_currencies
-             WHERE guild_id=$1 AND lower(name)=lower($2) AND active=true LIMIT 1
+             WHERE guild_id=$1 AND active=true
+               AND (
+                 lower(name)=lower($2)
+                 OR upper(symbol)=upper($2)
+                 OR (lower($2) IN ('bell','벨') AND lower(name) IN ('bell','벨'))
+                 OR (upper($2)='B' AND lower(name) IN ('bell','벨')
+                     AND upper(symbol) IN ('B','BELL','벨'))
+               )
+             ORDER BY CASE
+                 WHEN is_base=true AND lower(name) IN ('bell','벨') THEN 0
+                 WHEN lower(name)=lower($2) THEN 1
+                 WHEN upper(symbol)=upper($2) THEN 2
+                 ELSE 3
+             END
+             LIMIT 1
              {"FOR UPDATE" if lock else ""}""",
         guild_id,
         name,
@@ -837,6 +872,10 @@ async def get_currency(
     if not row:
         raise ValueError(f"재화 '{name}'을(를) 찾을 수 없습니다.")
     return row
+
+
+def is_bell_currency(currency: asyncpg.Record) -> bool:
+    return str(currency["name"]).strip().casefold() in {"bell", "벨"}
 
 
 async def ensure_balance(
@@ -982,7 +1021,7 @@ async def load_member_tier_progress(guild_id: str, user_id: str) -> dict[str, ob
                         SELECT SUM(b.deposit)
                           FROM bank_balances b
                           JOIN bank_currencies c ON c.id=b.currency_id
-                         WHERE b.account_id=a.id AND c.name='벨'
+                          WHERE b.account_id=a.id AND lower(c.name) IN ('bell','벨')
                       ),0) bell_savings,
                       COALESCE((
                         SELECT COUNT(*)
@@ -1753,7 +1792,7 @@ async def tier(interaction: discord.Interaction) -> None:
                 "SELECT platinum_loan_bonus,loan_term_days,loan_extension_days,loan_extension_limit FROM bank_tier_settings WHERE guild_id=$1",
                 guild_id,
             )
-            currency_row = await get_currency(conn, guild_id, "벨")
+            currency_row = await get_currency(conn, guild_id, BELL_CURRENCY_NAME)
             exposure = await conn.fetchval(
                 """SELECT COALESCE(SUM(CASE WHEN status='approved' THEN amount_due ELSE principal END),0)
                      FROM bank_loans WHERE guild_id=$1 AND account_id=$2 AND currency_id=$3
@@ -4048,7 +4087,7 @@ async def loan_request(
                     acct["id"],
                 )
                 currency_row = await get_currency(conn, guild_id, currency, lock=True)
-                if currency_row["name"] != "벨":
+                if not is_bell_currency(currency_row):
                     raise ValueError("신용 대출은 벨로만 신청할 수 있습니다.")
                 await conn.execute(
                     "INSERT INTO bank_tier_settings (guild_id) VALUES ($1) ON CONFLICT DO NOTHING",
@@ -4124,7 +4163,9 @@ async def collateral_request(
                     tier_key,
                     acct["id"],
                 )
-                currency_row = await get_currency(conn, guild_id, "벨", lock=True)
+                currency_row = await get_currency(
+                    conn, guild_id, BELL_CURRENCY_NAME, lock=True
+                )
                 loan = await conn.fetchrow(
                     """INSERT INTO bank_loans
                          (guild_id,account_id,currency_id,principal,amount_due,rate,status,loan_type,
@@ -6184,7 +6225,9 @@ async def request_update(
                         req["discord_user_id"],
                         lock=True,
                     )
-                    bell = await get_currency(conn, guild_id, "벨", lock=True)
+                    bell = await get_currency(
+                        conn, guild_id, BELL_CURRENCY_NAME, lock=True
+                    )
                     await ensure_balance(conn, target["id"], bell["id"])
                     balance = await conn.fetchrow(
                         """SELECT wallet FROM bank_balances
@@ -7382,6 +7425,21 @@ def autocomplete_is_english(interaction: discord.Interaction) -> bool:
     return str(getattr(interaction, "locale", "")).startswith("en")
 
 
+def currency_choice(row: asyncpg.Record, *, suffix: str = "") -> app_commands.Choice[str]:
+    if is_bell_currency(row):
+        display_name = "Bell"
+        symbol = BELL_CURRENCY_SYMBOL
+        value = BELL_CURRENCY_NAME
+    else:
+        display_name = row["name"]
+        symbol = row["symbol"]
+        value = row["name"]
+    return app_commands.Choice(
+        name=f"{display_name} · {symbol}{suffix}"[:100],
+        value=value,
+    )
+
+
 async def currency_autocomplete(
     interaction: discord.Interaction, current: str
 ) -> list[app_commands.Choice[str]]:
@@ -7391,17 +7449,15 @@ async def currency_autocomplete(
         """SELECT name,symbol FROM bank_currencies
              WHERE guild_id=$1 AND active=true
                AND ($2='' OR name ILIKE '%' || $2 || '%'
-                         OR symbol ILIKE '%' || $2 || '%')
+                         OR symbol ILIKE '%' || $2 || '%'
+                         OR (lower(name) IN ('bell','벨')
+                             AND lower($2) IN ('bell','벨'))
+                         OR (lower(name) IN ('bell','벨') AND upper($2)='B'
+                             AND upper(symbol) IN ('B','BELL','벨')))
              ORDER BY is_base DESC,lower(name),name LIMIT 25""",
         search,
     )
-    return [
-        app_commands.Choice(
-            name=f"{row['name']} · {row['symbol']}"[:100],
-            value=row["name"],
-        )
-        for row in rows
-    ]
+    return [currency_choice(row) for row in rows]
 
 
 async def credit_loan_currency_autocomplete(
@@ -7411,19 +7467,16 @@ async def credit_loan_currency_autocomplete(
     rows = await autocomplete_fetch(
         interaction,
         """SELECT name,symbol FROM bank_currencies
-             WHERE guild_id=$1 AND active=true AND lower(name)=lower('벨')
+             WHERE guild_id=$1 AND active=true
+               AND lower(name) IN ('bell','벨')
                AND ($2='' OR name ILIKE '%' || $2 || '%'
-                         OR symbol ILIKE '%' || $2 || '%')
+                         OR symbol ILIKE '%' || $2 || '%'
+                         OR lower($2) IN ('bell','벨')
+                         OR (upper($2)='B' AND upper(symbol) IN ('B','BELL','벨')))
              LIMIT 25""",
         search,
     )
-    return [
-        app_commands.Choice(
-            name=f"{row['name']} · {row['symbol']}"[:100],
-            value=row["name"],
-        )
-        for row in rows
-    ]
+    return [currency_choice(row) for row in rows]
 
 
 async def admin_currency_name_autocomplete(
@@ -7437,7 +7490,11 @@ async def admin_currency_name_autocomplete(
         """SELECT name,symbol,active FROM bank_currencies
              WHERE guild_id=$1
                AND ($2='' OR name ILIKE '%' || $2 || '%'
-                         OR symbol ILIKE '%' || $2 || '%')
+                         OR symbol ILIKE '%' || $2 || '%'
+                         OR (lower(name) IN ('bell','벨')
+                             AND lower($2) IN ('bell','벨'))
+                         OR (lower(name) IN ('bell','벨') AND upper($2)='B'
+                             AND upper(symbol) IN ('B','BELL','벨')))
              ORDER BY active DESC,is_base DESC,lower(name),name LIMIT 25""",
         search,
     )
@@ -7450,10 +7507,7 @@ async def admin_currency_name_autocomplete(
             else ("사용 중" if row["active"] else "중지")
         )
         choices.append(
-            app_commands.Choice(
-                name=f"{row['name']} · {row['symbol']} · {state}"[:100],
-                value=row["name"],
-            )
+            currency_choice(row, suffix=f" · {state}")
         )
     return choices
 
