@@ -182,10 +182,30 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(main.tier_at_least("gold", "platinum"))
         self.assertFalse(main.tier_at_least("unknown", "silver"))
 
-    def test_credit_loan_limit_uses_two_thousand_bell_per_point(self):
-        self.assertEqual(main.credit_loan_limit(50), 100_000)
-        self.assertEqual(main.credit_loan_limit(100), 200_000)
-        self.assertEqual(main.credit_loan_limit(50, 75_000), 175_000)
+    def test_credit_loan_limit_uses_ten_thousand_bell_per_point(self):
+        self.assertEqual(main.credit_loan_limit(50), 500_000)
+        self.assertEqual(main.credit_loan_limit(100), 1_000_000)
+        self.assertEqual(main.credit_loan_limit(50, 75_000), 575_000)
+
+    def test_full_loan_repayment_credit_changes_follow_due_date(self):
+        now = main.datetime.now(main.UTC)
+        self.assertEqual(main.completed_loan_credit_delta(None, now), 3)
+        self.assertEqual(main.completed_loan_credit_delta(now, now), 3)
+        self.assertEqual(
+            main.completed_loan_credit_delta(now + main.timedelta(days=1), now), 4
+        )
+        self.assertEqual(
+            main.completed_loan_credit_delta(now - main.timedelta(days=1), now), 0
+        )
+
+    def test_nonzero_opinion_score_requires_all_seven_submissions(self):
+        main.validate_market_opinion_score(0, 0, 0)
+        main.validate_market_opinion_score(3, 7, 7)
+        with self.assertRaisesRegex(ValueError, "모두의 의견"):
+            main.validate_market_opinion_score(1, 7, 6)
+
+    def test_fraud_adjustment_matches_policy(self):
+        self.assertEqual(main.CREDIT_ADJUSTMENTS["fraud"][1], -20)
 
     def test_stock_sell_fee_is_seven_point_five_percent_rounded_to_nearest_bell(self):
         self.assertEqual(main.calculate_stock_sell_fee(10_000), 750)
@@ -222,7 +242,9 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             patch.object(main, "safe_command", new=run_safe_command),
             patch.object(main, "send_private", new=AsyncMock()) as send_private,
         ):
-            await main.request_character_level(interaction, 80, "  in-game screenshot  ")
+            await main.request_character_level.callback(
+                interaction, 80, "  in-game screenshot  "
+            )
 
         self.assertIn("INSERT INTO bank_tier_level_requests", pool.connection.fetchrow_query)
         self.assertEqual(pool.connection.fetchrow_args, ("987", "123", 80, "in-game screenshot"))
@@ -249,16 +271,17 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             patch.object(main, "pool", pool, create=True),
             patch.object(main, "require_guild", return_value="987"),
             patch.object(main, "safe_command", new=run_safe_command),
-            patch.object(main, "maybe_promote_eligible_member", new=AsyncMock(return_value="gold")),
             patch.object(main, "load_member_tier_progress", new=AsyncMock(return_value=progress)),
+            patch.object(main, "sync_tier", new=AsyncMock()) as sync_tier,
             patch.object(main, "send_private", new=AsyncMock()) as send_private,
         ):
-            await main.tier_level(interaction, member, 78, 25)
+            await main.tier_level.callback(interaction, member, 78, 25)
 
         self.assertIn("status='pending'", pool.connection.fetchrow_query)
         self.assertEqual(len(pool.connection.execute_calls), 2)
         self.assertIn("bank_tier_member_progress", pool.connection.execute_calls[0][0])
         self.assertIn("status='approved'", pool.connection.execute_calls[1][0])
+        sync_tier.assert_awaited_once_with("987", "123", "bronze")
         send_private.assert_awaited_once()
         self.assertIn("신청 80 → 확인 78", send_private.await_args.args[1])
 
@@ -276,7 +299,7 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             patch.object(main, "safe_command", new=run_safe_command),
         ):
             with self.assertRaisesRegex(ValueError, "처리 대기 중인 캐릭터 레벨 신청"):
-                await main.tier_level(interaction, member, 78, 25)
+                await main.tier_level.callback(interaction, member, 78, 25)
 
         self.assertEqual(pool.connection.execute_calls, [])
 
@@ -1439,17 +1462,25 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(benefits.description.startswith(main.ADMIN_DESCRIPTION_PREFIX))
 
-    def test_currency_delete_and_stock_relist_actions_are_admin_only(self):
-        currency_delete = main.ACTION_COMMANDS_BY_PATH["admin currency delete"]
+    def test_admin_actions_have_single_currency_deactivation_and_combined_collateral_flow(self):
         currency_remove = main.ACTION_COMMANDS_BY_PATH["admin currency remove"]
         market_relist = main.ACTION_COMMANDS_BY_PATH["admin market relist"]
+        approve = main.ACTION_COMMANDS_BY_PATH["admin loan approve"]
+        collateral = main.ACTION_COMMANDS_BY_PATH["admin loan collateral"]
 
-        self.assertTrue(currency_delete.checks)
         self.assertTrue(currency_remove.checks)
         self.assertTrue(market_relist.checks)
-        self.assertIn(currency_delete, main.ACTION_COMMANDS_BY_CATEGORY["admin"])
+        self.assertTrue(approve.checks)
+        self.assertEqual([parameter.name for parameter in approve.parameters], ["loan_id", "verified_value"])
+        self.assertEqual([parameter.name for parameter in collateral.parameters], ["loan_id", "action", "reason"])
+        self.assertEqual(
+            {choice.value for choice in collateral.parameters[1].choices},
+            {"return", "seize"},
+        )
+        self.assertNotIn("admin currency delete", main.ACTION_COMMANDS_BY_PATH)
+        self.assertNotIn("admin loan collateral-approve", main.ACTION_COMMANDS_BY_PATH)
+        self.assertNotIn("admin loan collateral-return", main.ACTION_COMMANDS_BY_PATH)
         self.assertIn(market_relist, main.ACTION_COMMANDS_BY_CATEGORY["admin"])
-        self.assertIn("delete", currency_delete.name)
 
     def test_every_admin_only_action_is_nested_under_admin(self):
         admin_only = [

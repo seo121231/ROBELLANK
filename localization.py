@@ -84,7 +84,6 @@ STATIC_EN = {
     "신용 대출은 벨로만 신청할 수 있습니다.": "Credit loans can only be requested in Bell.",
     "담보 대출은 실버 등급 이상부터 신청할 수 있습니다.": "Collateral loans are available to Silver tier and above.",
     "담보 대출은 벨로만 신청할 수 있습니다.": "Collateral loans can only be requested in Bell.",
-    "대출 기간 연장은 실버 등급 이상부터 사용할 수 있습니다.": "Loan extensions are available to Silver tier and above.",
     "대출 기간 연장은 골드 등급 이상부터 사용할 수 있습니다.": "Loan extensions are available to Gold tier and above.",
     "VIP 등급 이상만 라운지를 이용할 수 있습니다.": "The lounge is available to VIP tier and above.",
     "VIP 라운지 채널이 아직 설정되지 않았습니다.": "The VIP lounge channel has not been configured yet.",
@@ -97,6 +96,8 @@ STATIC_EN = {
     "신용 대출은 골드 등급 이상만 승인할 수 있습니다.": "Only Gold tier and above can receive an approved credit loan.",
     "현재 신용 대출 한도를 초과해 승인할 수 없습니다.": "This loan cannot be approved because it exceeds the current credit limit.",
     "반환 가능한 상환 완료 담보를 찾을 수 없습니다.": "No repaid collateral loan ready for return was found.",
+    "해당 담보 대출을 찾을 수 없습니다.": "The collateral loan was not found.",
+    "기한이 지난 보관 중인 담보를 찾을 수 없습니다.": "No held collateral past its due date was found.",
     "대출을 지급할 수 없습니다.": "The loan cannot be paid out.",
     "동결된 계좌에는 대출을 지급할 수 없습니다.": "A loan cannot be paid to a frozen account.",
     "대상 사용자의 지갑 잔액이 부족합니다.": "The target user's wallet balance is insufficient.",
@@ -234,8 +235,8 @@ STATIC_EN = {
     "대출을 상환합니다": "Repay a loan",
     "골드 이상: 대출 기간을 연장합니다": "Gold tier and above: extend a loan term",
     "관리자: 심사 대기 대출 목록": "Administrator: list pending loan applications",
-    "신용 대출 신청을 승인합니다": "Approve a credit loan application",
-    "게임 내 담보를 확인해 승인합니다": "Verify in-game collateral and approve the loan",
+    "대출 신청을 승인합니다": "Approve a loan application",
+    "담보 반환 또는 연체 담보 회수를 기록합니다": "Record returned or seized collateral",
     "대출 신청을 거절합니다": "Decline a loan application",
     "상환 완료된 담보의 게임 내 반환을 기록합니다": "Record the in-game return of repaid collateral",
     "관리자 재량으로 신용점수를 직접 설정합니다": "Set a user's credit score at administrator discretion",
@@ -265,7 +266,7 @@ STATIC_EN = {
     "관리자: 의뢰를 수락·거절·완료 처리합니다": "Administrator: accept, decline, or complete a request",
     "관리자가 확인한 캐릭터·리더보드 레벨을 등록합니다": "Record character and leaderboard levels verified by an administrator",
     "VIP 전용 라운지 채널을 설정합니다": "Set the VIP-only lounge channel",
-    "동맹 길드장: 골드 미만 사용자 2명을 골드로 승급합니다": "Guild leader: promote two members below Gold to Gold",
+    "동맹 길드장: 골드 역할을 받을 사용자 2명을 지정합니다": "Guild leader: designate two members for Gold roles; server administrators assign the roles",
     "VIP 전용 라운지 채널을 엽니다": "Open the VIP-only lounge channel",
     "레벨을 등록할 사용자": "Select a member whose levels will be recorded",
     "확인한 게임 캐릭터 레벨": "Verified character level",
@@ -437,7 +438,7 @@ PATTERNS = [
     ),
     (
         re.compile(
-            r"^등급: \*\*(?P<tier>.+?)\*\* · 신용점수 (?P<score>\d+)/100\n혜택: (?P<benefits>.+)\n관리자 확인 레벨: 캐릭터 (?P<character_level>[\d,]+) · 리더보드 (?P<leaderboard_level>[\d,]+)\n은행 이용: 기본 명령 (?P<commands>\d+)/5 · 완료 거래 (?P<transactions>[\d,]+)/10 · 벨 예금 (?P<savings>[\d,]+)/200,000\n신용대출 한도 (?P<limit>[\d,]+)벨 · 사용 (?P<used>[\d,]+)벨 · 남은 한도 (?P<available>[\d,]+)벨\n아이템 보관함 (?P<stored>[\d,]+)/(?P<capacity>[\d,]+)개 · 신규 대출 기본 기간 (?P<term>[\d,]+)일 · 연장 (?P<extension_days>[\d,]+)일/(?P<extension_count>[\d,]+)회(?P<vip>\nVIP 예금 추가 이율: \+(?P<vip_rate>.+)%p)?\n등급은 조건 충족 시 역할과 은행 계좌에 반영됩니다\. 캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨은 관리자가 입력합니다\.$",
+            r"^등급: \*\*(?P<tier>.+?)\*\* · 신용점수 (?P<score>\d+)/100\n조건 충족 등급: (?P<eligible>.+?) \(역할은 운영진이 직접 지정\)\n혜택: (?P<benefits>.+)\n관리자 확인 레벨: 캐릭터 (?P<character_level>[\d,]+) · 리더보드 (?P<leaderboard_level>[\d,]+)\n은행 이용: 기본 명령 (?P<commands>\d+)/5 · 완료 거래 (?P<transactions>[\d,]+)/10 · 벨 예금 (?P<savings>[\d,]+)/200,000\n신용대출 한도 (?P<limit>[\d,]+)벨 · 사용 (?P<used>[\d,]+)벨 · 남은 한도 (?P<available>[\d,]+)벨\n아이템 보관함 (?P<stored>[\d,]+)/(?P<capacity>[\d,]+)개 · 신규 대출 기본 기간 (?P<term>[\d,]+)일 · 연장 (?P<extension_days>[\d,]+)일/(?P<extension_count>[\d,]+)회(?P<vip>\nVIP 예금 추가 이율: \+(?P<vip_rate>.+)%p)?\n캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨도 관리자가 입력합니다\. 등급 역할은 조건 충족과 별도로 운영진이 직접 부여합니다\.$",
             re.S,
         ),
         lambda m: _translate_tier(m),
@@ -574,8 +575,9 @@ PATTERNS = [
         lambda m: f"Collateral loan application #{m['id']} submitted: {m['quantity']} × {m['item']} · {m['amount']} Bell. An administrator will verify the in-game collateral and value before approval.",
     ),
     (
-        re.compile(r"^(?P<amount>[\d,]+) 상환했습니다\. 남은 원리금: (?P<remaining>[\d,]+)\.$", re.S),
-        lambda m: f"Repaid {m['amount']}. Remaining loan balance: {m['remaining']}.",
+        re.compile(r"^(?P<amount>[\d,]+) 상환했습니다\. 남은 원리금: (?P<remaining>[\d,]+)\.(?: 신용점수 \+(?P<score>\d+)점 반영했습니다\.)?$", re.S),
+        lambda m: f"Repaid {m['amount']}. Remaining loan balance: {m['remaining']}."
+        + (f" Credit score increased by {m['score']} points." if m["score"] else ""),
     ),
     (
         re.compile(
@@ -585,8 +587,9 @@ PATTERNS = [
         lambda m: f"Extended loan #{m['id']} by {m['days']} days. New due date: {m['date']}",
     ),
     (
-        re.compile(r"^대출 #(?P<id>\d+)을 승인하고 지급했습니다\.$", re.S),
-        lambda m: f"Loan #{m['id']} approved and paid.",
+        re.compile(r"^대출 #(?P<id>\d+)을 승인하고 지급했습니다\.(?: 확인 담보 가치 (?P<value>[\d,]+)벨\.)?$", re.S),
+        lambda m: f"Loan #{m['id']} approved and paid."
+        + (f" Verified collateral value: {m['value']} Bell." if m["value"] else ""),
     ),
     (
         re.compile(
@@ -596,17 +599,14 @@ PATTERNS = [
     ),
     (
         re.compile(
-            r"^담보 대출 #(?P<id>\d+)을 확인된 가치 (?P<value>[\d,]+)벨로 승인했습니다\.$",
+            r"^대출 #(?P<id>\d+) 담보 (?P<action>반환|회수)을 기록했습니다: (?P<item>.+) (?P<quantity>[\d,]+)개 · <@(?P<user>\d+)>(?P<score> · 신용점수 -5점)?$",
             re.S,
         ),
-        lambda m: f"Collateral loan #{m['id']} approved with a verified value of {m['value']} Bell.",
-    ),
-    (
-        re.compile(
-            r"^대출 #(?P<id>\d+) 담보 반환을 기록했습니다: (?P<item>.+) (?P<quantity>[\d,]+)개 · <@(?P<user>\d+)>$",
-            re.S,
+        lambda m: (
+            f"Recorded collateral {('return' if m['action'] == '반환' else 'seizure')} for loan #{m['id']}: "
+            f"{m['quantity']} × {m['item']} from <@{m['user']}>."
+            + (" Credit score decreased by 5 points." if m["score"] else "")
         ),
-        lambda m: f"Recorded the return of collateral for loan #{m['id']}: {m['quantity']} × {m['item']} from <@{m['user']}>.",
     ),
     (
         re.compile(
@@ -912,6 +912,14 @@ def _translate_tier(match: re.Match) -> str:
         "에이스": "Ace",
         "VIP": "VIP",
     }
+    eligible = {
+        "브론즈": "Bronze",
+        "실버": "Silver",
+        "골드": "Gold",
+        "플래티넘": "Platinum",
+        "에이스": "Ace",
+        "VIP": "VIP",
+    }.get(match["eligible"], match["eligible"])
     benefit_text = {
         "입금·출금 가능 · 대출 신청 불가": "Deposits and withdrawals · no loan applications",
         "브론즈 혜택 + 아이템·재료 담보 대출": "Bronze benefits + item/material collateral loans",
@@ -922,6 +930,7 @@ def _translate_tier(match: re.Match) -> str:
     }.get(match["benefits"], match["benefits"])
     output = (
         f"Tier: **{tier_names.get(match['tier'], match['tier'])}** · Credit score {match['score']}/100\n"
+        f"Tier requirements met: {eligible} (roles are assigned manually)\n"
         f"Benefits: {benefit_text}\n"
         f"Verified levels: character {match['character_level']} · leaderboard {match['leaderboard_level']}\n"
         f"Bank use: {match['commands']}/5 basic commands · {match['transactions']}/10 completed transactions · "
@@ -932,7 +941,7 @@ def _translate_tier(match: re.Match) -> str:
     )
     if match["vip_rate"]:
         output += f"\nVIP additional deposit rate: +{match['vip_rate']} percentage points"
-    return output + "\nThe bot assigns tier roles when requirements are met. Users request character levels for administrator verification and assignment; administrators enter leaderboard levels."
+    return output + "\nUsers request character levels for administrator verification and assignment; administrators also enter leaderboard levels. Tier roles are assigned manually by server staff regardless of eligibility."
 
 
 def _translate_market_report(rows: str) -> str:

@@ -64,11 +64,11 @@ COMMAND_DESCRIPTION_KO = {
     "language": "봇 응답 언어를 한국어 또는 영어로 설정합니다",
     "help": "은행 봇 사용법과 전체 명령어를 확인합니다",
     "storage vault history": "내 최근 은행 보관 기록을 확인합니다",
-    "admin currency delete": "관리자: 재화를 사용 중지하고 기존 기록을 보존합니다",
     "admin credit": "신용점수와 조정 관리",
     "admin currency": "재화와 이자율 관리",
     "admin market": "주식 상장, 평가 및 시장 관리",
     "admin loan": "대출 신청 심사와 담보 처리",
+    "admin loan collateral": "관리자: 상환 담보 반환 또는 연체 담보 회수 기록",
     "admin storage": "은행 보관 아이템 관리",
     "admin requests": "은행 아이템 의뢰 관리",
     "admin market relist": "상장 폐지된 종목을 기존 기록과 함께 다시 상장합니다",
@@ -80,13 +80,14 @@ COMMAND_DESCRIPTION_KO = {
     "admin tier-requests": "관리자: 캐릭터 레벨 신청 대기 목록을 확인합니다",
     "admin tier-request-reject": "관리자: 캐릭터 레벨 신청을 거절합니다",
     "admin lounge-channel": "VIP 전용 라운지 채널을 설정합니다",
-    "profile guild-gold": "동맹 길드장: 골드 미만 사용자 2명을 골드로 승급합니다",
+    "profile guild-gold": "동맹 길드장: 골드 역할을 받을 사용자 2명을 지정합니다",
     "profile lounge": "VIP 전용 라운지 채널을 엽니다",
 }
 PARAMETER_LABELS_KO = {
     "activity": "활동",
     "character_level": "캐릭터 레벨",
     "adjustment": "조정 항목",
+    "action": "담보 처리",
     "amount": "금액",
     "channel": "채널",
     "content": "내용",
@@ -140,6 +141,7 @@ PARAMETER_DESCRIPTIONS_KO = {
     "activity": "활동 점수 (0~6)",
     "character_level": "신청을 검토해 지정할 캐릭터 레벨",
     "adjustment": "신용점수 조정 사유",
+    "action": "담보 반환 또는 연체 회수",
     "amount": "처리할 금액",
     "channel": "공지 채널을 선택하세요",
     "content": "콘텐츠 점수 (0~6)",
@@ -245,10 +247,12 @@ def configure_command_registry(tree: app_commands.CommandTree) -> None:
         "rule_violation": "Rule violation (-3)",
         "false_application": "False application (-10)",
         "rule_abuse": "Rule abuse (-5)",
-        "fraud": "Fraud or deception (-25)",
+        "fraud": "Fraud (-20)",
         "punishment_evasion": "Punishment evasion (-15)",
         "bank_damage": "Bank operation damage (-15)",
         "bank_staff": "Bank staff appointment (+10)",
+        "return": "Return collateral",
+        "seize": "Seize overdue collateral",
     }
 
     def english_copy(value: str, fallback: str) -> str:
@@ -494,7 +498,7 @@ CREDIT_ADJUSTMENTS = {
     "rule_violation": ("은행 규칙 위반 (-3점)", -3),
     "false_application": ("허위 신청·인증 (-10점)", -10),
     "rule_abuse": ("규칙 악용 (-5점)", -5),
-    "fraud": ("사기·기만 행위 (-25점)", -25),
+    "fraud": ("사기 행위 (-20점)", -20),
     "punishment_evasion": ("처벌 회피 시도 (-15점 · 타임아웃 별도)", -15),
     "bank_damage": ("은행 운영 피해 (-15점)", -15),
     "bank_staff": ("은행 직원 선임 (+10점)", 10),
@@ -533,21 +537,6 @@ async def resolve_server_member(
     if member is None:
         member = await interaction.guild.fetch_member(member_id)
     return member
-
-
-async def maybe_promote_server_user(
-    interaction: discord.Interaction, user_id: int | str
-) -> str | None:
-    guild = interaction.guild
-    if guild is None:
-        return None
-    member = guild.get_member(int(user_id))
-    if member is None:
-        try:
-            member = await guild.fetch_member(int(user_id))
-        except discord.HTTPException:
-            return None
-    return await maybe_promote_eligible_member(member)
 
 
 def tier_for(member: discord.abc.User | discord.Member) -> str:
@@ -625,7 +614,24 @@ def role_tier(role: discord.Role | object) -> str | None:
 
 
 def credit_loan_limit(credit_score: int, platinum_bonus: int = 0) -> int:
-    return credit_score * 2_000 + platinum_bonus
+    return credit_score * 10_000 + platinum_bonus
+
+
+def completed_loan_credit_delta(
+    due_at: datetime | None, paid_at: datetime
+) -> int:
+    if due_at is not None and paid_at > due_at:
+        return 0
+    return 4 if due_at is not None and paid_at < due_at else 3
+
+
+def validate_market_opinion_score(
+    opinion_score: int, selected_count: int, submitted_count: int
+) -> None:
+    if opinion_score and (selected_count != 7 or submitted_count != 7):
+        raise ValueError(
+            "여론에 점수를 주려면 오늘 무작위 선정된 7명 모두의 의견과 근거가 필요합니다. 미충족 시 0점으로 처리하세요."
+        )
 
 
 def eligible_tier(progress: dict[str, object]) -> str:
@@ -957,6 +963,7 @@ async def ensure_bp_schema() -> None:
         "ALTER TABLE bank_item_requests ADD COLUMN IF NOT EXISTS total_cost numeric(24,0) NOT NULL DEFAULT 0",
         "ALTER TABLE bank_stock_evaluations ADD COLUMN IF NOT EXISTS eligible_guild_count integer NOT NULL DEFAULT 0",
         "ALTER TABLE bank_stock_evaluations ADD COLUMN IF NOT EXISTS consensus_guild_count integer NOT NULL DEFAULT 0",
+        "ALTER TABLE bank_loans ADD COLUMN IF NOT EXISTS credit_overdue_penalty_applied boolean NOT NULL DEFAULT false",
         "ALTER TABLE bank_tier_settings ALTER COLUMN vip_deposit_rate_bonus SET DEFAULT 0.05",
     )
     async with pool.acquire() as conn:
@@ -1085,62 +1092,6 @@ def is_ally_guild_master(member: discord.Member) -> bool:
     return False
 
 
-async def assign_member_tier(
-    member: discord.Member, tier: str, *, reason: str
-) -> None:
-    target_role = find_tier_role(member.guild, tier)
-    if target_role is None:
-        raise ValueError(
-            f"서버에서 {TIER_NAME[tier]} 역할을 찾지 못했습니다. "
-            f"역할 이름을 [{tier}] 형식으로 지정해 주세요."
-        )
-    current_tier = tier_for(member)
-    if TIER_ORDER.get(current_tier, 0) >= TIER_ORDER[tier]:
-        return
-    lower_roles = [
-        role
-        for role in member.roles
-        if (role_key := role_tier(role)) is not None
-        and TIER_ORDER[role_key] < TIER_ORDER[tier]
-    ]
-    if target_role not in member.roles:
-        await member.add_roles(target_role, reason=reason)
-    if lower_roles:
-        await member.remove_roles(*lower_roles, reason=reason)
-
-
-async def maybe_promote_eligible_member(
-    member: discord.Member, *, errors_are_fatal: bool = False
-) -> str:
-    if member.bot:
-        return tier_for(member)
-    guild_id = str(member.guild.id)
-    current_tier = tier_for(member)
-    progress = await load_member_tier_progress(guild_id, str(member.id))
-    eligible = eligible_tier(progress)
-    if TIER_ORDER[eligible] <= TIER_ORDER[current_tier]:
-        return current_tier
-    try:
-        await assign_member_tier(
-            member,
-            eligible,
-            reason="Bank tier requirements met",
-        )
-    except (ValueError, discord.HTTPException) as error:
-        if errors_are_fatal:
-            raise
-        logger.warning(
-            "Could not automatically assign %s tier to user %s in guild %s: %s",
-            eligible,
-            member.id,
-            guild_id,
-            error,
-        )
-        return current_tier
-    await sync_tier(guild_id, str(member.id), eligible)
-    return eligible
-
-
 class BankCommandTranslator(app_commands.Translator):
     async def translate(
         self,
@@ -1180,10 +1131,6 @@ class BankCommandTree(app_commands.CommandTree):
                 str(interaction.user.id),
                 tier_for(interaction.user),
             )
-            if isinstance(interaction.user, discord.Member):
-                await maybe_promote_eligible_member(interaction.user)
-                if is_ally_guild_master(interaction.user):
-                    await maybe_promote_large_guild_leader(interaction.user)
         return True
 
     async def on_error(
@@ -1381,31 +1328,6 @@ def human_member_count(guild: discord.Guild) -> int:
     return max(0, member_count - 1)
 
 
-async def maybe_promote_large_guild_leader(member: discord.Member) -> bool:
-    if (
-        member.bot
-        or not is_ally_guild_master(member)
-        or human_member_count(member.guild) < 25
-        or tier_at_least(tier_for(member), "platinum")
-    ):
-        return False
-    try:
-        await assign_member_tier(
-            member,
-            "platinum",
-            reason="Guild leader start tier for a guild with at least 25 members",
-        )
-    except (ValueError, discord.HTTPException) as error:
-        logger.warning(
-            "Could not assign the guild leader Platinum tier in guild %s: %s",
-            member.guild.id,
-            error,
-        )
-        return False
-    await sync_tier(str(member.guild.id), str(member.id), "platinum")
-    return True
-
-
 @bot.event
 async def on_ready() -> None:
     configured_guild_id = configured_discord_guild_id()
@@ -1421,20 +1343,6 @@ async def on_ready() -> None:
     await ensure_bp_schema()
     for guild in bot.guilds:
         await ensure_guild(str(guild.id))
-        leaders: dict[int, discord.Member] = {}
-        try:
-            owner = guild.get_member(guild.owner_id) or await guild.fetch_member(
-                guild.owner_id
-            )
-            leaders[owner.id] = owner
-        except discord.HTTPException:
-            logger.warning("Could not resolve guild owner for guild %s", guild.id)
-        for member in guild.members:
-            if is_ally_guild_master(member):
-                leaders[member.id] = member
-        if human_member_count(guild) >= 25:
-            for leader in leaders.values():
-                await maybe_promote_large_guild_leader(leader)
     if not scheduled_tasks.is_running():
         scheduled_tasks.start()
 
@@ -1819,8 +1727,6 @@ async def leaderboard(interaction: discord.Interaction, currency: str) -> None:
 async def tier(interaction: discord.Interaction) -> None:
     async def run():
         guild_id = require_guild(interaction)
-        if isinstance(interaction.user, discord.Member):
-            await maybe_promote_eligible_member(interaction.user)
         tier_key = tier_for(interaction.user)
         progress = await load_member_tier_progress(
             guild_id, str(interaction.user.id)
@@ -1888,9 +1794,11 @@ async def tier(interaction: discord.Interaction) -> None:
             f"완료 거래 {fmt(progress['bank_transactions'])}/10 · "
             f"벨 예금 {fmt(progress['bell_savings'])}/200,000\n"
         )
+        eligible = eligible_tier(progress)
         await send_private(
             interaction,
             f"등급: **{TIER_NAME[tier_key]}** · 신용점수 {acct['credit_score']}/100\n"
+            f"조건 충족 등급: {TIER_NAME[eligible]} (역할은 운영진이 직접 지정)\n"
             f"혜택: {benefits}\n"
             f"{progress_summary}"
             f"신용대출 한도 {fmt(credit_limit)}벨 · 사용 {fmt(exposure)}벨 · "
@@ -1899,7 +1807,7 @@ async def tier(interaction: discord.Interaction) -> None:
             f"신규 대출 기본 기간 {fmt(settings['loan_term_days'])}일"
             f" · 연장 {fmt(settings['loan_extension_days'])}일/{fmt(settings['loan_extension_limit'])}회"
             f"{vip_bonus}\n"
-            "등급은 조건 충족 시 역할과 은행 계좌에 반영됩니다. 캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨은 관리자가 입력합니다.",
+            "캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨도 관리자가 입력합니다. 등급 역할은 조건 충족과 별도로 운영진이 직접 부여합니다.",
         )
 
     await safe_command(interaction, run)
@@ -2039,9 +1947,6 @@ async def guild_leader_gold(
             raise ValueError("봇 계정은 승급할 수 없습니다.")
         if any(tier_at_least(tier_for(target), "gold") for target in targets):
             raise ValueError("골드 미만인 사용자만 이 명령어로 승급할 수 있습니다.")
-        if find_tier_role(interaction.guild, "gold") is None:
-            raise ValueError("서버에서 [gold] 등급 역할을 찾지 못했습니다.")
-
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await conn.fetchval(
@@ -2075,48 +1980,10 @@ async def guild_leader_gold(
                         str(interaction.user.id),
                     )
 
-        previous_roles = {
-            target.id: [
-                role for role in target.roles if role_tier(role) is not None
-            ]
-            for target in targets
-        }
-        changed: list[discord.Member] = []
-        try:
-            for target in targets:
-                await assign_member_tier(
-                    target,
-                    "gold",
-                    reason=f"Guild leader promotion by {interaction.user.id}",
-                )
-                changed.append(target)
-                await sync_tier(guild_id, str(target.id), "gold")
-        except (ValueError, discord.HTTPException):
-            for target in reversed(changed):
-                current_tier_roles = [
-                    role for role in target.roles if role_tier(role) is not None
-                ]
-                if current_tier_roles:
-                    await target.remove_roles(
-                        *current_tier_roles, reason="Rolling back incomplete promotion"
-                    )
-                if previous_roles[target.id]:
-                    await target.add_roles(
-                        *previous_roles[target.id],
-                        reason="Restoring roles after incomplete promotion",
-                    )
-            async with pool.acquire() as conn:
-                await conn.execute(
-                    """DELETE FROM bank_guild_leader_gold_grants
-                        WHERE guild_id=$1 AND discord_user_id=ANY($2::text[])""",
-                    guild_id,
-                    [str(target.id) for target in targets],
-                )
-            raise
         await send_private(
             interaction,
-            f"<@{user_one.id}> 및 <@{user_two.id}>을(를) 골드로 승급했습니다. "
-            "길드장 승급 2/2회를 사용했습니다.",
+            f"<@{user_one.id}> 및 <@{user_two.id}>을(를) 길드장 골드 지정 대상자로 기록했습니다. "
+            "운영진이 골드 역할을 직접 부여하면 혜택이 적용됩니다. 2/2회를 사용했습니다.",
         )
 
     await safe_command(interaction, run)
@@ -3177,8 +3044,6 @@ async def invoke_action_command(
                 await record_tier_command_use(
                     str(interaction.guild_id), str(interaction.user.id), usage_key
                 )
-                if isinstance(interaction.user, discord.Member):
-                    await maybe_promote_eligible_member(interaction.user)
             except asyncpg.PostgresError:
                 logger.exception("Could not record tier requirement progress")
 
@@ -4324,13 +4189,14 @@ async def loan_repay(
 ) -> None:
     async def run():
         guild_id = require_guild(interaction)
+        earned_points = 0
         async with pool.acquire() as conn:
             async with conn.transaction():
                 acct = await account(
                     conn, guild_id, str(interaction.user.id), lock=True
                 )
                 loan = await conn.fetchrow(
-                    """SELECT id,account_id,currency_id,amount_due,status,loan_type
+                    """SELECT id,account_id,currency_id,amount_due,status,loan_type,due_at
                          FROM bank_loans WHERE id=$1 AND guild_id=$2 FOR UPDATE""",
                     loan_id,
                     guild_id,
@@ -4365,6 +4231,34 @@ async def loan_repay(
                     "repaid" if remaining == 0 else "approved",
                     loan_id,
                 )
+                if remaining == 0:
+                    paid_at = datetime.now(UTC)
+                    due_at = loan["due_at"]
+                    credit_delta = completed_loan_credit_delta(due_at, paid_at)
+                    old_score = int(acct["credit_score"])
+                    new_score = min(100, old_score + credit_delta)
+                    earned_points = new_score - old_score
+                    if earned_points:
+                        await conn.execute(
+                            "UPDATE bank_accounts SET credit_score=$1 WHERE id=$2",
+                            new_score,
+                            acct["id"],
+                        )
+                        await conn.execute(
+                            """INSERT INTO bank_credit_score_history
+                                 (guild_id,actor_discord_user_id,target_discord_user_id,
+                                  old_score,new_score,reason)
+                               VALUES ($1,$2,$3,$4,$5,$6)""",
+                            guild_id,
+                            str(interaction.user.id),
+                            str(interaction.user.id),
+                            old_score,
+                            new_score,
+                            (
+                                "대출 기한 내 완납 (+3점)"
+                                + (" · 조기 상환 추가 (+1점)" if due_at and paid_at < due_at else "")
+                            ),
+                        )
                 await record_transaction(
                     conn,
                     guild_id,
@@ -4375,8 +4269,14 @@ async def loan_repay(
                     target_id=acct["id"],
                     description=f"대출 #{loan_id} 상환",
                 )
+        score_message = (
+            f" 신용점수 +{earned_points}점 반영했습니다."
+            if earned_points
+            else ""
+        )
         await send_private(
-            interaction, f"{fmt(payment)} 상환했습니다. 남은 원리금: {fmt(remaining)}."
+            interaction,
+            f"{fmt(payment)} 상환했습니다. 남은 원리금: {fmt(remaining)}.{score_message}",
         )
 
     await safe_command(interaction, run)
@@ -4593,32 +4493,24 @@ async def review_loan(
                 )
 
 
-@loan_group.command(name="approve", description="신용 대출 신청을 승인합니다")
+@loan_group.command(name="approve", description="대출 신청을 승인합니다")
 @app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(verified_value="담보 대출만 입력: 게임에서 확인한 담보 가치")
 async def loan_approve(
-    interaction: discord.Interaction, loan_id: app_commands.Range[int, 1, 2147483647]
-) -> None:
-    async def run():
-        await review_loan(interaction, loan_id, True)
-        await send_private(interaction, f"대출 #{loan_id}을 승인하고 지급했습니다.")
-
-    await safe_command(interaction, run)
-
-
-@loan_group.command(
-    name="collateral-approve", description="게임 내 담보를 확인해 승인합니다"
-)
-@app_commands.checks.has_permissions(administrator=True)
-async def collateral_approve(
     interaction: discord.Interaction,
     loan_id: app_commands.Range[int, 1, 2147483647],
-    verified_value: app_commands.Range[int, 1, 2147483647],
+    verified_value: app_commands.Range[int, 1, 2147483647] | None = None,
 ) -> None:
     async def run():
         await review_loan(interaction, loan_id, True, verified_value=verified_value)
         await send_private(
             interaction,
-            f"담보 대출 #{loan_id}을 확인된 가치 {fmt(verified_value)}벨로 승인했습니다.",
+            f"대출 #{loan_id}을 승인하고 지급했습니다."
+            + (
+                f" 확인 담보 가치 {fmt(verified_value)}벨."
+                if verified_value is not None
+                else ""
+            ),
         )
 
     await safe_command(interaction, run)
@@ -4639,12 +4531,19 @@ async def loan_reject(
 
 
 @loan_group.command(
-    name="collateral-return", description="상환 완료된 담보의 게임 내 반환을 기록합니다"
+    name="collateral", description="담보 반환 또는 연체 담보 회수를 기록합니다"
 )
 @app_commands.checks.has_permissions(administrator=True)
+@app_commands.choices(
+    action=[
+        app_commands.Choice(name="반환", value="return"),
+        app_commands.Choice(name="연체 담보 회수", value="seize"),
+    ]
+)
 async def collateral_return(
     interaction: discord.Interaction,
     loan_id: app_commands.Range[int, 1, 2147483647],
+    action: app_commands.Choice[str],
     reason: str,
 ) -> None:
     async def run():
@@ -4652,38 +4551,83 @@ async def collateral_return(
         async with pool.acquire() as conn:
             async with conn.transaction():
                 loan = await conn.fetchrow(
-                    """SELECT l.id,a.discord_user_id,l.loan_type,l.status,l.collateral_item,
+                    """SELECT l.id,a.id account_id,a.discord_user_id,a.credit_score,
+                              l.loan_type,l.status,l.due_at,l.collateral_item,
                               l.collateral_quantity,l.collateral_status
                          FROM bank_loans l JOIN bank_accounts a ON a.id=l.account_id
                         WHERE l.id=$1 AND l.guild_id=$2 FOR UPDATE""",
                     loan_id,
                     guild_id,
                 )
-                if (
-                    not loan
-                    or loan["loan_type"] != "collateral"
-                    or loan["status"] != "repaid"
-                    or loan["collateral_status"] != "return_due"
-                ):
-                    raise ValueError("반환 가능한 상환 완료 담보를 찾을 수 없습니다.")
-                await conn.execute(
-                    "UPDATE bank_loans SET collateral_status='returned' WHERE id=$1",
-                    loan_id,
-                )
+                if not loan or loan["loan_type"] != "collateral":
+                    raise ValueError("해당 담보 대출을 찾을 수 없습니다.")
+                if action.value == "return":
+                    if (
+                        loan["status"] != "repaid"
+                        or loan["collateral_status"] != "return_due"
+                    ):
+                        raise ValueError("반환 가능한 상환 완료 담보를 찾을 수 없습니다.")
+                    await conn.execute(
+                        "UPDATE bank_loans SET collateral_status='returned' WHERE id=$1",
+                        loan_id,
+                    )
+                    operation = "collateral_return"
+                    result = "반환"
+                else:
+                    if (
+                        loan["status"] != "approved"
+                        or loan["collateral_status"] != "held"
+                        or loan["due_at"] is None
+                        or loan["due_at"] > datetime.now(UTC)
+                    ):
+                        raise ValueError("기한이 지난 보관 중인 담보를 찾을 수 없습니다.")
+                    await conn.execute(
+                        """UPDATE bank_loans SET status='defaulted',
+                                  collateral_status='seized',
+                                  credit_overdue_penalty_applied=true
+                            WHERE id=$1""",
+                        loan_id,
+                    )
+                    old_score = int(loan["credit_score"])
+                    new_score = max(0, old_score - 5)
+                    if new_score != old_score:
+                        await conn.execute(
+                            "UPDATE bank_accounts SET credit_score=$1 WHERE id=$2",
+                            new_score,
+                            loan["account_id"],
+                        )
+                        await conn.execute(
+                            """INSERT INTO bank_credit_score_history
+                                 (guild_id,actor_discord_user_id,target_discord_user_id,
+                                  old_score,new_score,reason)
+                               VALUES ($1,$2,$3,$4,$5,$6)""",
+                            guild_id,
+                            str(interaction.user.id),
+                            loan["discord_user_id"],
+                            old_score,
+                            new_score,
+                            f"담보 대출 #{loan_id} 연체 및 담보 회수 (-5점): {reason}",
+                        )
+                    operation = "collateral_seized"
+                    result = "회수"
                 await conn.execute(
                     """INSERT INTO bank_vault_history
                          (guild_id,actor_discord_user_id,target_discord_user_id,item_name,quantity,operation,reason)
-                       VALUES ($1,$2,$3,$4,$5,'collateral_return',$6)""",
+                       VALUES ($1,$2,$3,$4,$5,$6,$7)""",
                     guild_id,
                     str(interaction.user.id),
                     loan["discord_user_id"],
                     loan["collateral_item"],
                     loan["collateral_quantity"],
+                    operation,
                     reason,
                 )
         await send_private(
             interaction,
-            f"대출 #{loan_id} 담보 반환을 기록했습니다: {loan['collateral_item']} {fmt(loan['collateral_quantity'])}개 · <@{loan['discord_user_id']}>",
+            f"대출 #{loan_id} 담보 {result}을 기록했습니다: "
+            f"{loan['collateral_item']} {fmt(loan['collateral_quantity'])}개 · "
+            f"<@{loan['discord_user_id']}>"
+            + (" · 신용점수 -5점" if action.value == "seize" else ""),
         )
 
     await safe_command(interaction, run)
@@ -4731,7 +4675,6 @@ async def credit_set(
                     score,
                     reason,
                 )
-        await maybe_promote_server_user(interaction, user.id)
         await send_private(
             interaction,
             f"<@{user.id}> 신용점수를 {old_score}점에서 {score}점으로 변경했습니다. 사유: {reason}",
@@ -4784,7 +4727,6 @@ async def credit_adjust(
                     score,
                     reason,
                 )
-        await maybe_promote_server_user(interaction, user.id)
         await send_private(
             interaction,
             f"<@{user.id}> 신용점수 {old_score}점 → {score}점 ({signed(actual)}점 반영). 사유: {reason}",
@@ -5001,16 +4943,6 @@ async def request_currency_deactivation(
 @currency_group.command(name="remove", description="관리자: 재화를 비활성화합니다")
 @app_commands.checks.has_permissions(administrator=True)
 async def currency_remove(
-    interaction: discord.Interaction, currency: str, reason: str
-) -> None:
-    await request_currency_deactivation(interaction, currency, reason)
-
-
-@currency_group.command(
-    name="delete", description="관리자: 재화를 사용 중지하고 기존 기록을 보존합니다"
-)
-@app_commands.checks.has_permissions(administrator=True)
-async def currency_delete(
     interaction: discord.Interaction, currency: str, reason: str
 ) -> None:
     await request_currency_deactivation(interaction, currency, reason)
@@ -5704,16 +5636,8 @@ async def tier_level(
                     str(interaction.user.id),
                     request["id"],
                 )
-        try:
-            new_tier = await maybe_promote_eligible_member(
-                member, errors_are_fatal=True
-            )
-        except (ValueError, discord.HTTPException) as error:
-            await send_private(
-                interaction,
-                f"<@{member.id}> 레벨은 저장했지만 역할을 부여하지 못했습니다: {error}",
-            )
-            return
+        new_tier = tier_for(member)
+        await sync_tier(guild_id, str(member.id), new_tier)
         progress = await load_member_tier_progress(guild_id, str(member.id))
         await send_private(
             interaction,
@@ -7254,6 +7178,20 @@ async def market_evaluate(
                 guild_scores = await load_guild_score_summary(
                     conn, guild_id, int(row["id"]), date
                 )
+                opinion_counts = await conn.fetchrow(
+                    """SELECT COUNT(*) total,
+                              COUNT(*) FILTER (WHERE status='submitted') submitted
+                         FROM bank_stock_opinion_requests
+                        WHERE guild_id=$1 AND stock_id=$2 AND evaluation_date=$3""",
+                    guild_id,
+                    row["id"],
+                    date,
+                )
+                validate_market_opinion_score(
+                    opinion,
+                    int(opinion_counts["total"]),
+                    int(opinion_counts["submitted"]),
+                )
                 base_score = guild_scores["base_score"]
                 final_score = base_score + random_score
                 low, high = evaluation_change_range(final_score)
@@ -8012,6 +7950,48 @@ async def history(interaction: discord.Interaction) -> None:
     await safe_command(interaction, run)
 
 
+async def apply_credit_overdue_penalties(guild_id: str) -> int:
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            overdue_loans = await conn.fetch(
+                """SELECT l.id,l.account_id,a.discord_user_id,a.credit_score
+                     FROM bank_loans l
+                     JOIN bank_accounts a ON a.id=l.account_id
+                    WHERE l.guild_id=$1 AND l.loan_type='credit'
+                      AND l.status='approved' AND l.due_at IS NOT NULL
+                      AND l.due_at <= now()-INTERVAL '5 days'
+                      AND l.credit_overdue_penalty_applied=false
+                    FOR UPDATE OF l,a SKIP LOCKED""",
+                guild_id,
+            )
+            for loan in overdue_loans:
+                await conn.execute(
+                    "UPDATE bank_loans SET credit_overdue_penalty_applied=true WHERE id=$1",
+                    loan["id"],
+                )
+                old_score = int(loan["credit_score"])
+                new_score = max(0, old_score - 5)
+                if new_score == old_score:
+                    continue
+                await conn.execute(
+                    "UPDATE bank_accounts SET credit_score=$1 WHERE id=$2",
+                    new_score,
+                    loan["account_id"],
+                )
+                await conn.execute(
+                    """INSERT INTO bank_credit_score_history
+                         (guild_id,actor_discord_user_id,target_discord_user_id,
+                          old_score,new_score,reason)
+                       VALUES ($1,'system',$2,$3,$4,$5)""",
+                    guild_id,
+                    loan["discord_user_id"],
+                    old_score,
+                    new_score,
+                    f"신용대출 #{loan['id']} 5일 연체 (-5점)",
+                )
+    return len(overdue_loans)
+
+
 async def accrue_interest(guild_id: str, run_date: str) -> bool:
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -8145,6 +8125,13 @@ async def scheduled_tasks() -> None:
     for guild in bot.guilds:
         guild_id = str(guild.id)
         try:
+            overdue_count = await apply_credit_overdue_penalties(guild_id)
+            if overdue_count:
+                logger.info(
+                    "Applied five-day credit-loan overdue penalties to %s loans in guild %s",
+                    overdue_count,
+                    guild_id,
+                )
             if 1230 <= minute < 1260:
                 closed = await close_market_day(guild_id, run_date)
                 if closed:

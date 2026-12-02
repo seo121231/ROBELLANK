@@ -143,6 +143,9 @@ export const loans = pgTable(
       scale: 0,
     }),
     collateralStatus: text("collateral_status").notNull().default("none"),
+    creditOverduePenaltyApplied: boolean("credit_overdue_penalty_applied")
+      .notNull()
+      .default(false),
     dueAt: timestamp("due_at", { withTimezone: true }),
     extensionCount: integer("extension_count").notNull().default(0),
     createdAt: createdAt(),
