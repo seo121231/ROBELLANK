@@ -1290,6 +1290,20 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent_embed.description, "Stock quote")
         self.assertEqual(sent_embed.color.value, main.BANK_GOLD)
 
+    async def test_private_opinion_notice_uses_gold_embed(self):
+        recipient = SimpleNamespace(send=AsyncMock())
+
+        await main.send_gold_dm(recipient, "의견 제출 대상으로 선정되었습니다.")
+
+        message = recipient.send.await_args.kwargs
+        self.assertEqual(message["embed"].description, "의견 제출 대상으로 선정되었습니다.")
+        self.assertEqual(message["embed"].color.value, main.BANK_GOLD)
+        mentions = message["allowed_mentions"]
+        self.assertFalse(mentions.everyone)
+        self.assertFalse(mentions.users)
+        self.assertFalse(mentions.roles)
+        self.assertFalse(mentions.replied_user)
+
     def test_bot_does_not_send_ephemeral_interaction_messages(self):
         source = ast.parse(Path(main.__file__).read_text())
         ephemeral_true_calls = []

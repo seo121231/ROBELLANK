@@ -1236,6 +1236,13 @@ def build_message_embed(content: str) -> discord.Embed:
     return discord.Embed(description=content or "\u200b", color=BANK_GOLD)
 
 
+async def send_gold_dm(recipient: discord.abc.User, content: str) -> None:
+    await recipient.send(
+        embed=build_message_embed(content),
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
 def split_message_text(content: str, limit: int = MESSAGE_CHUNK_LIMIT) -> list[str]:
     """Split a response at line and word boundaries without dropping text."""
     chunks: list[str] = []
@@ -7046,7 +7053,7 @@ async def draw_market_opinion_sample(
                     f"In the server, run `/market opinion-submit` with request ID `{request_id}` "
                     "and your reasoning. Opinions are reviewed for evidence, not counted as a simple majority."
                 )
-                await member.send(message)
+                await send_gold_dm(member, message)
                 delivery_status = "sent"
             except discord.HTTPException:
                 delivery_status = "failed"
