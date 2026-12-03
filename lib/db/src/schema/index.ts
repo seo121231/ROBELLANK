@@ -1,5 +1,7 @@
 import {
   boolean,
+  check,
+  date,
   index,
   integer,
   jsonb,
@@ -9,6 +11,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -89,6 +92,106 @@ export const balances = pgTable(
       table.currencyId,
     ),
     index("bank_balances_currency_idx").on(table.currencyId),
+  ],
+);
+
+export const bpAccounts = pgTable(
+  "bank_bp_accounts",
+  {
+    guildId: text("guild_id").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    balance: numeric("balance", { precision: 24, scale: 0 })
+      .notNull()
+      .default("0"),
+    lifetimeEarned: numeric("lifetime_earned", { precision: 24, scale: 0 })
+      .notNull()
+      .default("0"),
+    lastAttendanceDate: date("last_attendance_date", { mode: "string" }),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("bank_bp_accounts_guild_user_uq").on(
+      table.guildId,
+      table.discordUserId,
+    ),
+    check("bank_bp_accounts_balance_nonnegative", sql`${table.balance} >= 0`),
+    check(
+      "bank_bp_accounts_lifetime_nonnegative",
+      sql`${table.lifetimeEarned} >= 0`,
+    ),
+  ],
+);
+
+export const bpDailyGambles = pgTable(
+  "bank_bp_daily_gambles",
+  {
+    guildId: text("guild_id").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    activityDate: date("activity_date", { mode: "string" }).notNull(),
+    plays: integer("plays").notNull().default(0),
+  },
+  (table) => [
+    uniqueIndex("bank_bp_daily_gambles_user_date_uq").on(
+      table.guildId,
+      table.discordUserId,
+      table.activityDate,
+    ),
+    check("bank_bp_daily_gambles_plays_range", sql`${table.plays} BETWEEN 0 AND 15`),
+  ],
+);
+
+export const bpVoiceSessions = pgTable(
+  "bank_bp_voice_sessions",
+  {
+    guildId: text("guild_id").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    voiceChannelId: text("voice_channel_id").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    lastRewardedAt: timestamp("last_rewarded_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("bank_bp_voice_sessions_guild_user_uq").on(
+      table.guildId,
+      table.discordUserId,
+    ),
+  ],
+);
+
+export const bpGoStopSessions = pgTable(
+  "bank_bp_go_stop_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    guildId: text("guild_id").notNull(),
+    discordUserId: text("discord_user_id").notNull(),
+    wager: numeric("wager", { precision: 24, scale: 0 }).notNull(),
+    cashoutAmount: numeric("cashout_amount", { precision: 24, scale: 0 })
+      .notNull()
+      .default("0"),
+    rounds: integer("rounds").notNull().default(0),
+    status: text("status").notNull().default("active"),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (table) => [
+    index("bank_bp_go_stop_user_created_idx").on(
+      table.guildId,
+      table.discordUserId,
+      table.createdAt,
+    ),
+    uniqueIndex("bank_bp_go_stop_active_user_uq")
+      .on(table.guildId, table.discordUserId)
+      .where(sql`status = 'active'`),
+    check("bank_bp_go_stop_wager_positive", sql`${table.wager} > 0`),
+    check("bank_bp_go_stop_cashout_nonnegative", sql`${table.cashoutAmount} >= 0`),
+    check("bank_bp_go_stop_rounds_nonnegative", sql`${table.rounds} >= 0`),
+    check(
+      "bank_bp_go_stop_status_valid",
+      sql`${table.status} IN ('active', 'lost', 'cashed_out')`,
+    ),
   ],
 );
 

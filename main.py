@@ -7,6 +7,7 @@ import math
 import os
 import random
 import re
+import secrets
 import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -31,6 +32,12 @@ ADMIN_DESCRIPTION_PREFIX = "Admin only · "
 BANK_GOLD = 0xD7B43B
 BELL_CURRENCY_NAME = "bell"
 BELL_CURRENCY_SYMBOL = "B"
+BP_CHAT_REWARD = 50
+BP_VOICE_REWARD_PER_MINUTE = 25
+BP_ATTENDANCE_REWARD = 1_000
+BP_BELL_EXCHANGE_RATE = 1_000
+BP_DAILY_GAMBLE_LIMIT = 15
+BP_MAX_BALANCE = 10**24 - 1
 MESSAGE_CHUNK_LIMIT = 1800
 CATEGORY_PAGE_SIZE = 25
 HELP_PAGE_SIZE = 12
@@ -56,6 +63,12 @@ CATEGORY_LABELS = {
 }
 COMMAND_DESCRIPTION_KO = {
     "profile": "계정, 잔액, 등급, 거래 내역 및 설정",
+    "profile bp": "BP 잔액과 레벨을 확인합니다",
+    "profile attendance": "오늘의 BP 출석 보상을 받습니다",
+    "profile lottery": "BP를 걸고 즉석복권을 합니다",
+    "profile black-white": "흑백을 골라 BP를 겁니다",
+    "profile go-stop": "BP를 걸고 연속 도전 게임을 합니다",
+    "savings convert-bp": "BP를 벨로 환전합니다 (1,000BP = 1벨)",
     "storage": "은행 보관 아이템",
     "requests": "은행 아이템 의뢰",
     "savings": "재화, 송금, 환전 및 예금",
@@ -138,6 +151,9 @@ PARAMETER_LABELS_KO = {
     "user_two": "두 번째 사용자",
     "value": "값",
     "verified_value": "확인된 가치",
+    "wager": "걸 BP",
+    "color": "흑백 선택",
+    "bp_amount": "환전할 BP",
 }
 PARAMETER_DESCRIPTIONS_KO = {
     "activity": "활동 점수 (0~6)",
@@ -192,6 +208,9 @@ PARAMETER_DESCRIPTIONS_KO = {
     "user_two": "골드로 승급할 두 번째 사용자",
     "value": "값",
     "verified_value": "게임에서 확인한 담보 가치",
+    "wager": "보유 BP 내에서 걸 금액을 입력하세요",
+    "color": "흑 또는 백을 선택하세요",
+    "bp_amount": "1,000BP 단위로 입력하세요",
 }
 ACTION_COMMANDS_BY_PATH: dict[str, app_commands.Command] = {}
 ACTION_COMMANDS_BY_CATEGORY: dict[str, list[app_commands.Command]] = {}
@@ -920,6 +939,45 @@ async def record_transaction(
 
 async def ensure_bp_schema() -> None:
     statements = (
+        """CREATE TABLE IF NOT EXISTS bank_bp_accounts (
+             guild_id text NOT NULL,
+             discord_user_id text NOT NULL,
+             balance numeric(24,0) NOT NULL DEFAULT 0 CHECK (balance >= 0),
+             lifetime_earned numeric(24,0) NOT NULL DEFAULT 0 CHECK (lifetime_earned >= 0),
+             last_attendance_date date,
+             created_at timestamptz NOT NULL DEFAULT now(),
+             PRIMARY KEY (guild_id,discord_user_id)
+           )""",
+        """CREATE TABLE IF NOT EXISTS bank_bp_daily_gambles (
+             guild_id text NOT NULL,
+             discord_user_id text NOT NULL,
+             activity_date date NOT NULL,
+             plays integer NOT NULL DEFAULT 0 CHECK (plays BETWEEN 0 AND 15),
+             PRIMARY KEY (guild_id,discord_user_id,activity_date)
+           )""",
+        """CREATE TABLE IF NOT EXISTS bank_bp_voice_sessions (
+             guild_id text NOT NULL,
+             discord_user_id text NOT NULL,
+             voice_channel_id text NOT NULL,
+             started_at timestamptz NOT NULL DEFAULT now(),
+             last_rewarded_at timestamptz NOT NULL DEFAULT now(),
+             PRIMARY KEY (guild_id,discord_user_id)
+           )""",
+        """CREATE TABLE IF NOT EXISTS bank_bp_go_stop_sessions (
+             id uuid PRIMARY KEY,
+             guild_id text NOT NULL,
+             discord_user_id text NOT NULL,
+             wager numeric(24,0) NOT NULL CHECK (wager > 0),
+             cashout_amount numeric(24,0) NOT NULL DEFAULT 0 CHECK (cashout_amount >= 0),
+             rounds integer NOT NULL DEFAULT 0 CHECK (rounds >= 0),
+             status text NOT NULL DEFAULT 'active'
+               CHECK (status IN ('active','lost','cashed_out')),
+             created_at timestamptz NOT NULL DEFAULT now(),
+             updated_at timestamptz NOT NULL DEFAULT now()
+           )""",
+        """CREATE UNIQUE INDEX IF NOT EXISTS bank_bp_go_stop_active_user_uq
+             ON bank_bp_go_stop_sessions (guild_id,discord_user_id)
+             WHERE status='active'""",
         """CREATE TABLE IF NOT EXISTS bank_tier_member_progress (
              guild_id text NOT NULL,
              discord_user_id text NOT NULL,
@@ -1009,6 +1067,568 @@ async def ensure_bp_schema() -> None:
         async with conn.transaction():
             for statement in statements:
                 await conn.execute(statement)
+
+
+def bp_required_for_level(level: int) -> int:
+    if level <= 0:
+        return 0
+    return ((5 * level) ** 2 - 1) // 2 + 1
+
+
+def bp_level_for_lifetime_earned(total_earned: int) -> int:
+    if total_earned <= 0:
+        return 0
+    low, high = 0, 1
+    while bp_required_for_level(high) <= total_earned:
+        high *= 2
+    while low + 1 < high:
+        middle = (low + high) // 2
+        if bp_required_for_level(middle) <= total_earned:
+            low = middle
+        else:
+            high = middle
+    return low
+
+
+def bp_payout(stake: int, multiplier: Decimal | int | str) -> int:
+    return int(
+        (Decimal(stake) * Decimal(multiplier)).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+    )
+
+
+def lottery_payout(stake: int, roll: int) -> tuple[int, str]:
+    if not 0 <= roll <= 99:
+        raise ValueError("복권 추첨값은 0~99 사이여야 합니다.")
+    if roll < 45:
+        return 0, "0배"
+    if roll < 75:
+        return bp_payout(stake, "1.5"), "1.5배"
+    return bp_payout(stake, 2), "2배"
+
+
+def black_white_payout(stake: int, color: str, roll: int) -> tuple[int, bool]:
+    if color not in {"black", "white"} or roll not in {0, 1}:
+        raise ValueError("흑백 선택 또는 추첨값이 올바르지 않습니다.")
+    won = color == ("black" if roll == 0 else "white")
+    return (bp_payout(stake, 2) if won else 0), won
+
+
+async def get_bp_account(
+    conn: asyncpg.Connection,
+    guild_id: str,
+    user_id: str,
+    *,
+    lock: bool = False,
+) -> asyncpg.Record:
+    await conn.execute(
+        """INSERT INTO bank_bp_accounts (guild_id,discord_user_id)
+           VALUES ($1,$2) ON CONFLICT (guild_id,discord_user_id) DO NOTHING""",
+        guild_id,
+        user_id,
+    )
+    return await conn.fetchrow(
+        f"""SELECT balance,lifetime_earned,last_attendance_date
+              FROM bank_bp_accounts
+             WHERE guild_id=$1 AND discord_user_id=$2
+             {"FOR UPDATE" if lock else ""}""",
+        guild_id,
+        user_id,
+    )
+
+
+async def credit_bp(
+    conn: asyncpg.Connection,
+    guild_id: str,
+    user_id: str,
+    amount: int,
+    *,
+    counts_for_level: bool = True,
+) -> None:
+    if amount <= 0:
+        return
+    earned = amount if counts_for_level else 0
+    await conn.execute(
+        """INSERT INTO bank_bp_accounts
+             (guild_id,discord_user_id,balance,lifetime_earned)
+           VALUES ($1,$2,$3,$4)
+           ON CONFLICT (guild_id,discord_user_id) DO UPDATE
+             SET balance=LEAST(bank_bp_accounts.balance+EXCLUDED.balance,$5),
+                 lifetime_earned=LEAST(
+                   bank_bp_accounts.lifetime_earned+EXCLUDED.lifetime_earned,$5
+                 )""",
+        guild_id,
+        user_id,
+        amount,
+        earned,
+        BP_MAX_BALANCE,
+    )
+
+
+async def claim_gamble_play(
+    conn: asyncpg.Connection, guild_id: str, user_id: str, today: str
+) -> int:
+    row = await conn.fetchrow(
+        """INSERT INTO bank_bp_daily_gambles
+             (guild_id,discord_user_id,activity_date,plays)
+           VALUES ($1,$2,$3::date,1)
+           ON CONFLICT (guild_id,discord_user_id,activity_date) DO UPDATE
+             SET plays=bank_bp_daily_gambles.plays+1
+             WHERE bank_bp_daily_gambles.plays < $4
+           RETURNING plays""",
+        guild_id,
+        user_id,
+        today,
+        BP_DAILY_GAMBLE_LIMIT,
+    )
+    if row is None:
+        raise ValueError("오늘의 도박 횟수 15회를 모두 사용했습니다.")
+    return int(row["plays"])
+
+
+def korea_date() -> str:
+    return datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()
+
+
+async def settle_voice_session(
+    conn: asyncpg.Connection, guild_id: str, user_id: str, now: datetime
+) -> int:
+    row = await conn.fetchrow(
+        """SELECT last_rewarded_at FROM bank_bp_voice_sessions
+            WHERE guild_id=$1 AND discord_user_id=$2 FOR UPDATE""",
+        guild_id,
+        user_id,
+    )
+    if row is None:
+        return 0
+    last_rewarded_at = row["last_rewarded_at"]
+    elapsed_minutes = max(0, int((now - last_rewarded_at).total_seconds() // 60))
+    if elapsed_minutes:
+        await conn.execute(
+            """UPDATE bank_bp_voice_sessions
+                  SET last_rewarded_at=last_rewarded_at+($3 * interval '1 minute')
+                WHERE guild_id=$1 AND discord_user_id=$2""",
+            guild_id,
+            user_id,
+            elapsed_minutes,
+        )
+        await credit_bp(
+            conn,
+            guild_id,
+            user_id,
+            elapsed_minutes * BP_VOICE_REWARD_PER_MINUTE,
+        )
+    return elapsed_minutes
+
+
+async def reconcile_bp_voice_sessions() -> None:
+    now = datetime.now(UTC)
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            for guild in bot.guilds:
+                active_members = {
+                    str(state.member.id): str(state.channel.id)
+                    for state in guild.voice_states.values()
+                    if state.channel is not None
+                    and state.member is not None
+                    and not state.member.bot
+                }
+                await conn.execute(
+                    """DELETE FROM bank_bp_voice_sessions
+                        WHERE guild_id=$1 AND discord_user_id <> ALL($2::text[])""",
+                    str(guild.id),
+                    list(active_members),
+                )
+                for user_id, channel_id in active_members.items():
+                    await conn.execute(
+                        """INSERT INTO bank_bp_voice_sessions
+                             (guild_id,discord_user_id,voice_channel_id,started_at,last_rewarded_at)
+                           VALUES ($1,$2,$3,$4,$4)
+                           ON CONFLICT (guild_id,discord_user_id) DO UPDATE
+                             SET voice_channel_id=EXCLUDED.voice_channel_id,
+                                 started_at=EXCLUDED.started_at,
+                                 last_rewarded_at=EXCLUDED.last_rewarded_at""",
+                        str(guild.id),
+                        user_id,
+                        channel_id,
+                        now,
+                    )
+
+
+async def accrue_voice_bp(guild: discord.Guild) -> int:
+    now = datetime.now(UTC)
+    active_members = {
+        str(state.member.id): str(state.channel.id)
+        for state in guild.voice_states.values()
+        if state.channel is not None
+        and state.member is not None
+        and not state.member.bot
+    }
+    total_minutes = 0
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            rows = await conn.fetch(
+                "SELECT discord_user_id FROM bank_bp_voice_sessions WHERE guild_id=$1 FOR UPDATE",
+                str(guild.id),
+            )
+            tracked = {str(row["discord_user_id"]) for row in rows}
+            for user_id, channel_id in active_members.items():
+                if user_id not in tracked:
+                    await conn.execute(
+                        """INSERT INTO bank_bp_voice_sessions
+                             (guild_id,discord_user_id,voice_channel_id,started_at,last_rewarded_at)
+                           VALUES ($1,$2,$3,$4,$4) ON CONFLICT DO NOTHING""",
+                        str(guild.id),
+                        user_id,
+                        channel_id,
+                        now,
+                    )
+                    continue
+                await conn.execute(
+                    """UPDATE bank_bp_voice_sessions SET voice_channel_id=$3
+                        WHERE guild_id=$1 AND discord_user_id=$2""",
+                    str(guild.id),
+                    user_id,
+                    channel_id,
+                )
+                total_minutes += await settle_voice_session(
+                    conn, str(guild.id), user_id, now
+                )
+            for user_id in tracked - active_members.keys():
+                await settle_voice_session(conn, str(guild.id), user_id, now)
+                await conn.execute(
+                    "DELETE FROM bank_bp_voice_sessions WHERE guild_id=$1 AND discord_user_id=$2",
+                    str(guild.id),
+                    user_id,
+                )
+    return total_minutes
+
+
+async def send_bp_response(
+    interaction: discord.Interaction,
+    korean: str,
+    english: str,
+    *,
+    view: discord.ui.View | None = None,
+) -> None:
+    language = await get_user_language(interaction.user.id)
+    await send_public(
+        interaction,
+        korean if language == "ko" else english,
+        view=view,
+        language=language,
+    )
+
+
+async def play_simple_bp_gamble(
+    guild_id: str,
+    user_id: str,
+    wager: int,
+    payout: int,
+    today: str,
+) -> tuple[int, int]:
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            bp = await get_bp_account(conn, guild_id, user_id, lock=True)
+            if int(bp["balance"]) < wager:
+                raise ValueError("보유 BP가 베팅 금액보다 적습니다.")
+            if await conn.fetchval(
+                """SELECT EXISTS (
+                     SELECT 1 FROM bank_bp_go_stop_sessions
+                      WHERE guild_id=$1 AND discord_user_id=$2 AND status='active'
+                   )""",
+                guild_id,
+                user_id,
+            ):
+                raise ValueError("진행 중인 고스톱 도전을 먼저 마무리하세요.")
+            plays = await claim_gamble_play(conn, guild_id, user_id, today)
+            new_balance = int(bp["balance"]) - wager + payout
+            if new_balance > BP_MAX_BALANCE:
+                raise ValueError("BP 잔액 한도를 초과하는 결과입니다.")
+            await conn.execute(
+                """UPDATE bank_bp_accounts SET balance=$3
+                    WHERE guild_id=$1 AND discord_user_id=$2""",
+                guild_id,
+                user_id,
+                new_balance,
+            )
+    return new_balance, plays
+
+
+async def start_go_stop(
+    guild_id: str, user_id: str, wager: int, today: str, wins: bool
+) -> dict[str, object]:
+    session_id = str(uuid.uuid4())
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            bp = await get_bp_account(conn, guild_id, user_id, lock=True)
+            active_session = await conn.fetchrow(
+                """SELECT id,cashout_amount,rounds FROM bank_bp_go_stop_sessions
+                    WHERE guild_id=$1 AND discord_user_id=$2 AND status='active'
+                    FOR UPDATE""",
+                guild_id,
+                user_id,
+            )
+            if active_session:
+                plays = await conn.fetchval(
+                    """SELECT plays FROM bank_bp_daily_gambles
+                        WHERE guild_id=$1 AND discord_user_id=$2 AND activity_date=$3::date""",
+                    guild_id,
+                    user_id,
+                    today,
+                )
+                return {
+                    "id": str(active_session["id"]),
+                    "cashout": int(active_session["cashout_amount"]),
+                    "balance": int(bp["balance"]),
+                    "plays": int(plays or 0),
+                    "wins": True,
+                    "rounds": int(active_session["rounds"]),
+                    "resume": True,
+                }
+            if int(bp["balance"]) < wager:
+                raise ValueError("보유 BP가 베팅 금액보다 적습니다.")
+            plays = await claim_gamble_play(conn, guild_id, user_id, today)
+            cashout = bp_payout(wager, "1.5") if wins else 0
+            status = "active" if wins else "lost"
+            await conn.execute(
+                """UPDATE bank_bp_accounts SET balance=balance-$3
+                    WHERE guild_id=$1 AND discord_user_id=$2""",
+                guild_id,
+                user_id,
+                wager,
+            )
+            await conn.execute(
+                """INSERT INTO bank_bp_go_stop_sessions
+                     (id,guild_id,discord_user_id,wager,cashout_amount,rounds,status)
+                   VALUES ($1::uuid,$2,$3,$4,$5,$6,$7)""",
+                session_id,
+                guild_id,
+                user_id,
+                wager,
+                cashout,
+                1 if wins else 0,
+                status,
+            )
+            new_balance = int(bp["balance"]) - wager
+    return {
+        "id": session_id,
+        "cashout": cashout,
+        "balance": new_balance,
+        "plays": plays,
+        "wins": wins,
+        "rounds": 1 if wins else 0,
+        "resume": False,
+    }
+
+
+async def resolve_go_stop(
+    session_id: str, user_id: str, action: str, wins: bool = False
+) -> dict[str, object]:
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            session = await conn.fetchrow(
+                """SELECT id,guild_id,discord_user_id,wager,cashout_amount,rounds,status
+                     FROM bank_bp_go_stop_sessions
+                    WHERE id=$1::uuid FOR UPDATE""",
+                session_id,
+            )
+            if session is None or str(session["discord_user_id"]) != user_id:
+                raise ValueError("이 고스톱 도전을 찾을 수 없습니다.")
+            if session["status"] != "active":
+                raise ValueError("이 고스톱 도전은 이미 종료되었습니다.")
+            if action == "continue":
+                if not wins:
+                    await conn.execute(
+                        """UPDATE bank_bp_go_stop_sessions
+                              SET cashout_amount=0,status='lost',updated_at=now()
+                            WHERE id=$1::uuid""",
+                        session_id,
+                    )
+                    return {"status": "lost", "cashout": 0, "rounds": session["rounds"]}
+                cashout = min(
+                    bp_payout(int(session["cashout_amount"]), "1.5"),
+                    BP_MAX_BALANCE,
+                )
+                rounds = int(session["rounds"]) + 1
+                await conn.execute(
+                    """UPDATE bank_bp_go_stop_sessions
+                          SET cashout_amount=$2,rounds=$3,updated_at=now()
+                        WHERE id=$1::uuid""",
+                    session_id,
+                    cashout,
+                    rounds,
+                )
+                return {"status": "active", "cashout": cashout, "rounds": rounds}
+
+            if action == "cashout":
+                bp = await get_bp_account(
+                    conn, str(session["guild_id"]), user_id, lock=True
+                )
+                cashout = min(
+                    int(session["cashout_amount"]),
+                    BP_MAX_BALANCE - int(bp["balance"]),
+                )
+                await conn.execute(
+                    """UPDATE bank_bp_accounts SET balance=balance+$3
+                        WHERE guild_id=$1 AND discord_user_id=$2""",
+                    str(session["guild_id"]),
+                    user_id,
+                    cashout,
+                )
+                await conn.execute(
+                    """UPDATE bank_bp_go_stop_sessions
+                          SET status='cashed_out',updated_at=now()
+                        WHERE id=$1::uuid""",
+                    session_id,
+                )
+                return {
+                    "status": "cashed_out",
+                    "cashout": cashout,
+                    "rounds": session["rounds"],
+                }
+    raise ValueError("고스톱 처리 요청이 올바르지 않습니다.")
+
+
+PERSISTENT_BP_VIEW_IDS: set[str] = set()
+
+
+async def reply_bp_component(
+    interaction: discord.Interaction, korean: str, english: str, language: str
+) -> None:
+    content = korean if language == "ko" else english
+    if interaction.response.is_done():
+        await interaction.followup.send(content, ephemeral=True)
+    else:
+        await interaction.response.send_message(content, ephemeral=True)
+
+
+class GoStopView(discord.ui.View):
+    def __init__(self, session_id: str, owner_id: int, language: str):
+        super().__init__(timeout=None)
+        self.session_id = session_id
+        self.owner_id = owner_id
+        self.language = language
+        continue_button = discord.ui.Button(
+            label="한 번 더" if language == "ko" else "Go again",
+            style=discord.ButtonStyle.success,
+            custom_id=f"bp:go-stop:{session_id}:continue",
+        )
+        cashout_button = discord.ui.Button(
+            label="그만하고 받기" if language == "ko" else "Stop and collect",
+            style=discord.ButtonStyle.primary,
+            custom_id=f"bp:go-stop:{session_id}:cashout",
+        )
+        continue_button.callback = self.continue_game
+        cashout_button.callback = self.cashout
+        self.add_item(continue_button)
+        self.add_item(cashout_button)
+
+    async def handle_action(
+        self, interaction: discord.Interaction, action: str
+    ) -> None:
+        if interaction.user.id != self.owner_id:
+            await reply_bp_component(
+                interaction,
+                "이 도전을 시작한 사용자만 버튼을 누를 수 있습니다.",
+                "Only the user who started this game can use these buttons.",
+                self.language,
+            )
+            return
+        try:
+            result = await resolve_go_stop(
+                self.session_id,
+                str(interaction.user.id),
+                action,
+                wins=secrets.randbelow(2) == 1 if action == "continue" else False,
+            )
+        except ValueError as error:
+            await reply_bp_component(
+                interaction,
+                str(error),
+                {
+                    "이 고스톱 도전을 찾을 수 없습니다.": "This Go Stop game was not found.",
+                    "이 고스톱 도전은 이미 종료되었습니다.": "This Go Stop game has already ended.",
+                }.get(str(error), "The Go Stop action could not be completed."),
+                self.language,
+            )
+            return
+        except asyncpg.PostgresError:
+            logger.exception("Could not resolve BP Go Stop action")
+            await reply_bp_component(
+                interaction,
+                "데이터베이스 문제로 고스톱을 처리하지 못했습니다.",
+                "A database error prevented the Go Stop action.",
+                self.language,
+            )
+            return
+
+        rounds = int(result["rounds"])
+        cashout = int(result["cashout"])
+        status = str(result["status"])
+        if status == "active":
+            korean = (
+                f"고스톱 성공! 현재 받을 수 있는 금액: {fmt(cashout)} BP · "
+                f"연속 성공 {rounds}회. 한 번 더 도전하거나 지금 받을 수 있습니다."
+            )
+            english = (
+                f"Go Stop won! Current cash-out: {fmt(cashout)} BP · "
+                f"{rounds} consecutive wins. Continue or collect now."
+            )
+            await interaction.response.edit_message(
+                content=None,
+                embed=build_message_embed(
+                    korean if self.language == "ko" else english
+                ),
+                view=self,
+            )
+            return
+
+        if status == "lost":
+            korean = f"고스톱 실패로 베팅 BP를 잃었습니다. 연속 성공 {rounds}회."
+            english = f"Go Stop failed and the wager was lost. Consecutive wins: {rounds}."
+        else:
+            korean = (
+                f"고스톱을 멈추고 {fmt(cashout)} BP를 받았습니다. "
+                f"연속 성공 {rounds}회."
+            )
+            english = (
+                f"You stopped and collected {fmt(cashout)} BP after "
+                f"{rounds} consecutive wins."
+            )
+        await interaction.response.edit_message(
+            content=None,
+            embed=build_message_embed(
+                korean if self.language == "ko" else english
+            ),
+            view=None,
+        )
+        bot.remove_view(self)
+        PERSISTENT_BP_VIEW_IDS.discard(self.session_id)
+
+    async def continue_game(self, interaction: discord.Interaction) -> None:
+        await self.handle_action(interaction, "continue")
+
+    async def cashout(self, interaction: discord.Interaction) -> None:
+        await self.handle_action(interaction, "cashout")
+
+
+async def register_active_go_stop_views() -> None:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT id,discord_user_id FROM bank_bp_go_stop_sessions
+                WHERE status='active'"""
+        )
+    for row in rows:
+        session_id = str(row["id"])
+        if session_id in PERSISTENT_BP_VIEW_IDS:
+            continue
+        language = await get_user_language(str(row["discord_user_id"]))
+        bot.add_view(
+            GoStopView(session_id, int(row["discord_user_id"]), language)
+        )
+        PERSISTENT_BP_VIEW_IDS.add(session_id)
 
 
 async def load_member_tier_progress(guild_id: str, user_id: str) -> dict[str, object]:
@@ -1359,6 +1979,8 @@ async def safe_command(interaction: discord.Interaction, action) -> None:
 
 intents = discord.Intents.none()
 intents.guilds = True
+intents.guild_messages = True
+intents.voice_states = True
 bot = BankBot()
 
 
@@ -1387,6 +2009,8 @@ async def on_ready() -> None:
         configured_guild_visible,
     )
     await ensure_bp_schema()
+    await register_active_go_stop_views()
+    await reconcile_bp_voice_sessions()
     for guild in bot.guilds:
         await ensure_guild(str(guild.id))
     if not scheduled_tasks.is_running():
@@ -1396,6 +2020,70 @@ async def on_ready() -> None:
 @bot.event
 async def on_guild_join(guild: discord.Guild) -> None:
     await ensure_guild(str(guild.id))
+
+
+@bot.event
+async def on_message(message: discord.Message) -> None:
+    if message.guild is None or message.author.bot:
+        return
+    try:
+        async with pool.acquire() as conn:
+            await credit_bp(
+                conn,
+                str(message.guild.id),
+                str(message.author.id),
+                BP_CHAT_REWARD,
+            )
+    except asyncpg.PostgresError:
+        logger.exception(
+            "Could not grant chat BP to user %s in guild %s",
+            message.author.id,
+            message.guild.id,
+        )
+
+
+@bot.event
+async def on_voice_state_update(
+    member: discord.Member,
+    before: discord.VoiceState,
+    after: discord.VoiceState,
+) -> None:
+    if member.bot or before.channel == after.channel:
+        return
+    now = datetime.now(UTC)
+    guild_id = str(member.guild.id)
+    user_id = str(member.id)
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            if before.channel is None and after.channel is not None:
+                await conn.execute(
+                    """INSERT INTO bank_bp_voice_sessions
+                         (guild_id,discord_user_id,voice_channel_id,started_at,last_rewarded_at)
+                       VALUES ($1,$2,$3,$4,$4)
+                       ON CONFLICT (guild_id,discord_user_id) DO UPDATE
+                         SET voice_channel_id=EXCLUDED.voice_channel_id,
+                             started_at=EXCLUDED.started_at,
+                             last_rewarded_at=EXCLUDED.last_rewarded_at""",
+                    guild_id,
+                    user_id,
+                    str(after.channel.id),
+                    now,
+                )
+            elif before.channel is not None and after.channel is None:
+                await settle_voice_session(conn, guild_id, user_id, now)
+                await conn.execute(
+                    "DELETE FROM bank_bp_voice_sessions WHERE guild_id=$1 AND discord_user_id=$2",
+                    guild_id,
+                    user_id,
+                )
+            else:
+                await conn.execute(
+                    """UPDATE bank_bp_voice_sessions SET voice_channel_id=$3
+                        WHERE guild_id=$1 AND discord_user_id=$2""",
+                    guild_id,
+                    user_id,
+                    str(after.channel.id),
+                )
 
 
 @bot.tree.command(name="register", description="은행 계좌를 개설합니다")
@@ -1662,6 +2350,70 @@ async def savings_move(
     )
 
 
+@bot.tree.command(name="convert-bp", description="BP를 벨로 환전합니다")
+async def convert_bp(
+    interaction: discord.Interaction,
+    bp_amount: app_commands.Range[int, 1_000, 2_147_483_647],
+) -> None:
+    async def run():
+        if bp_amount % BP_BELL_EXCHANGE_RATE:
+            raise ValueError("BP 환전은 1,000BP 단위로만 할 수 있습니다.")
+        guild_id = require_guild(interaction)
+        user_id = str(interaction.user.id)
+        bell_amount = bp_amount // BP_BELL_EXCHANGE_RATE
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                bp = await get_bp_account(conn, guild_id, user_id, lock=True)
+                if int(bp["balance"]) < bp_amount:
+                    raise ValueError("보유 BP가 환전 금액보다 적습니다.")
+                acct = await account(conn, guild_id, user_id, lock=True)
+                bell = await get_currency(conn, guild_id, BELL_CURRENCY_NAME, lock=True)
+                if not is_bell_currency(bell):
+                    raise ValueError("벨 재화를 찾을 수 없습니다.")
+                await ensure_balance(conn, acct["id"], bell["id"])
+                balance_row = await conn.fetchrow(
+                    """SELECT wallet FROM bank_balances
+                        WHERE account_id=$1 AND currency_id=$2 FOR UPDATE""",
+                    acct["id"],
+                    bell["id"],
+                )
+                await conn.execute(
+                    """UPDATE bank_bp_accounts SET balance=balance-$3
+                        WHERE guild_id=$1 AND discord_user_id=$2""",
+                    guild_id,
+                    user_id,
+                    bp_amount,
+                )
+                await conn.execute(
+                    """UPDATE bank_balances SET wallet=wallet+$1
+                        WHERE account_id=$2 AND currency_id=$3""",
+                    bell_amount,
+                    acct["id"],
+                    bell["id"],
+                )
+                await record_transaction(
+                    conn,
+                    guild_id,
+                    "bp_convert",
+                    bell["id"],
+                    bell_amount,
+                    actor_id=acct["id"],
+                    target_id=acct["id"],
+                    description="BP 환전",
+                    metadata={"bp_spent": bp_amount},
+                )
+                bell_balance = int(balance_row["wallet"]) + bell_amount
+        await send_bp_response(
+            interaction,
+            f"{fmt(bp_amount)} BP를 {fmt(bell_amount)}벨로 환전했습니다. "
+            f"벨 지갑 잔액: {fmt(bell_balance)}벨",
+            f"Converted {fmt(bp_amount)} BP into {fmt(bell_amount)} Bells. "
+            f"Bell wallet balance: {fmt(bell_balance)}.",
+        )
+
+    await safe_command(interaction, run)
+
+
 @bot.tree.command(name="exchange", description="재화를 기본 환율로 환전합니다")
 async def exchange(
     interaction: discord.Interaction,
@@ -1765,6 +2517,219 @@ async def leaderboard(interaction: discord.Interaction, currency: str) -> None:
             f"**{currency_row['name']} 부자 순위**\n"
             + ("\n".join(lines) or "등록된 계좌가 없습니다."),
         )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(name="bp", description="BP 잔액과 레벨을 확인합니다")
+async def bp_balance(interaction: discord.Interaction) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        async with pool.acquire() as conn:
+            bp = await get_bp_account(
+                conn, guild_id, str(interaction.user.id)
+            )
+            active_session = await conn.fetchrow(
+                """SELECT cashout_amount,rounds FROM bank_bp_go_stop_sessions
+                    WHERE guild_id=$1 AND discord_user_id=$2 AND status='active'""",
+                guild_id,
+                str(interaction.user.id),
+            )
+        balance = int(bp["balance"])
+        lifetime_earned = int(bp["lifetime_earned"])
+        level = bp_level_for_lifetime_earned(lifetime_earned)
+        next_level = level + 1
+        next_level_total = bp_required_for_level(next_level)
+        today = korea_date()
+        async with pool.acquire() as conn:
+            plays_today = await conn.fetchval(
+                """SELECT plays FROM bank_bp_daily_gambles
+                    WHERE guild_id=$1 AND discord_user_id=$2 AND activity_date=$3::date""",
+                guild_id,
+                str(interaction.user.id),
+                today,
+            )
+        used_plays = int(plays_today or 0)
+        message = (
+            f"BP 잔액: {fmt(balance)} · 누적 획득: {fmt(lifetime_earned)}\n"
+            f"서버 레벨: {fmt(level)} · 다음 레벨까지 "
+            f"{fmt(max(0, next_level_total - lifetime_earned))} BP "
+            f"(레벨 {fmt(next_level)} 기준 {fmt(next_level_total)} BP)\n"
+            f"오늘 도박: {used_plays}/{BP_DAILY_GAMBLE_LIMIT}회"
+        )
+        if active_session:
+            message += (
+                f"\n진행 중인 고스톱: 현재 받을 수 있는 금액 "
+                f"{fmt(active_session['cashout_amount'])} BP · "
+                f"연속 성공 {fmt(active_session['rounds'])}회"
+            )
+        english = (
+            f"BP balance: {fmt(balance)} · Lifetime earned: {fmt(lifetime_earned)}\n"
+            f"Server level: {fmt(level)} · "
+            f"{fmt(max(0, next_level_total - lifetime_earned))} BP to level "
+            f"{fmt(next_level)} ({fmt(next_level_total)} BP total)\n"
+            f"Today's gambling: {used_plays}/{BP_DAILY_GAMBLE_LIMIT} plays"
+        )
+        if active_session:
+            english += (
+                f"\nActive Go Stop: cash-out {fmt(active_session['cashout_amount'])} BP · "
+                f"{fmt(active_session['rounds'])} consecutive wins"
+            )
+        await send_bp_response(interaction, message, english)
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(name="attendance", description="오늘의 BP 출석 보상을 받습니다")
+async def bp_attendance(interaction: discord.Interaction) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        user_id = str(interaction.user.id)
+        today = korea_date()
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                bp = await get_bp_account(conn, guild_id, user_id, lock=True)
+                if bp["last_attendance_date"] and str(bp["last_attendance_date"]) == today:
+                    raise ValueError("오늘은 이미 출석 보상을 받았습니다.")
+                await conn.execute(
+                    """UPDATE bank_bp_accounts
+                          SET balance=LEAST(balance+$3,$4),
+                              lifetime_earned=LEAST(lifetime_earned+$3,$4),
+                              last_attendance_date=$5::date
+                        WHERE guild_id=$1 AND discord_user_id=$2""",
+                    guild_id,
+                    user_id,
+                    BP_ATTENDANCE_REWARD,
+                    BP_MAX_BALANCE,
+                    today,
+                )
+                balance = int(bp["balance"]) + BP_ATTENDANCE_REWARD
+        await send_bp_response(
+            interaction,
+            f"출석 완료! {fmt(BP_ATTENDANCE_REWARD)} BP를 받았습니다. 잔액: {fmt(balance)} BP",
+            f"Attendance claimed! You received {fmt(BP_ATTENDANCE_REWARD)} BP. Balance: {fmt(balance)} BP.",
+        )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(name="lottery", description="BP를 걸고 즉석복권을 합니다")
+async def bp_lottery(
+    interaction: discord.Interaction,
+    wager: app_commands.Range[int, 1, 2_147_483_647],
+) -> None:
+    async def run():
+        roll = secrets.randbelow(100)
+        payout, multiplier = lottery_payout(wager, roll)
+        guild_id = require_guild(interaction)
+        balance, plays = await play_simple_bp_gamble(
+            guild_id, str(interaction.user.id), wager, payout, korea_date()
+        )
+        remaining = BP_DAILY_GAMBLE_LIMIT - plays
+        await send_bp_response(
+            interaction,
+            f"즉석복권 결과: {multiplier} · 베팅 {fmt(wager)} BP · "
+            f"받은 BP {fmt(payout)} · 잔액 {fmt(balance)} BP · "
+            f"오늘 남은 도박 {remaining}회",
+            f"Instant lottery: {multiplier} · wager {fmt(wager)} BP · "
+            f"payout {fmt(payout)} BP · balance {fmt(balance)} BP · "
+            f"{remaining} gambling plays left today.",
+        )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(name="black-white", description="흑백을 골라 BP를 겁니다")
+@app_commands.choices(
+    color=[
+        app_commands.Choice(name="흑", value="black"),
+        app_commands.Choice(name="백", value="white"),
+    ]
+)
+async def bp_black_white(
+    interaction: discord.Interaction,
+    wager: app_commands.Range[int, 1, 2_147_483_647],
+    color: app_commands.Choice[str],
+) -> None:
+    async def run():
+        roll = secrets.randbelow(2)
+        payout, won = black_white_payout(wager, color.value, roll)
+        guild_id = require_guild(interaction)
+        balance, plays = await play_simple_bp_gamble(
+            guild_id, str(interaction.user.id), wager, payout, korea_date()
+        )
+        remaining = BP_DAILY_GAMBLE_LIMIT - plays
+        chosen = "흑" if color.value == "black" else "백"
+        chosen_en = "black" if color.value == "black" else "white"
+        result = "성공" if won else "실패"
+        result_en = "won" if won else "lost"
+        await send_bp_response(
+            interaction,
+            f"흑백 결과: {chosen} 선택 {result} · 베팅 {fmt(wager)} BP · "
+            f"받은 BP {fmt(payout)} · 잔액 {fmt(balance)} BP · "
+            f"오늘 남은 도박 {remaining}회",
+            f"Black/white: your {chosen_en} pick {result_en} · "
+            f"wager {fmt(wager)} BP · payout {fmt(payout)} BP · "
+            f"balance {fmt(balance)} BP · {remaining} gambling plays left today.",
+        )
+
+    await safe_command(interaction, run)
+
+
+@bot.tree.command(name="go-stop", description="BP를 걸고 연속 도전 게임을 합니다")
+async def bp_go_stop(
+    interaction: discord.Interaction,
+    wager: app_commands.Range[int, 1, 2_147_483_647],
+) -> None:
+    async def run():
+        guild_id = require_guild(interaction)
+        won = secrets.randbelow(2) == 1
+        result = await start_go_stop(
+            guild_id,
+            str(interaction.user.id),
+            wager,
+            korea_date(),
+            won,
+        )
+        language = await get_user_language(interaction.user.id)
+        if not result["wins"]:
+            content = (
+                f"고스톱 첫 도전 실패. {fmt(wager)} BP를 잃었습니다. "
+                f"오늘 남은 도박 {BP_DAILY_GAMBLE_LIMIT - int(result['plays'])}회"
+                if language == "ko"
+                else f"Go Stop first round lost. You lost {fmt(wager)} BP. "
+                f"{BP_DAILY_GAMBLE_LIMIT - int(result['plays'])} gambling plays left today."
+            )
+            await send_public(interaction, content, language=language)
+            return
+
+        session_id = str(result["id"])
+        view = GoStopView(session_id, interaction.user.id, language)
+        if session_id not in PERSISTENT_BP_VIEW_IDS:
+            bot.add_view(view)
+            PERSISTENT_BP_VIEW_IDS.add(session_id)
+        if result["resume"]:
+            content = (
+                f"진행 중인 고스톱 도전을 다시 열었습니다. 입력한 베팅은 사용하지 않았습니다. "
+                f"현재 받을 수 있는 금액 {fmt(result['cashout'])} BP · "
+                f"연속 성공 {fmt(result['rounds'])}회."
+                if language == "ko"
+                else f"Resumed your active Go Stop game. Your newly entered wager was not used. "
+                f"Current cash-out: {fmt(result['cashout'])} BP · "
+                f"{fmt(result['rounds'])} consecutive wins."
+            )
+            await send_public(interaction, content, view=view, language=language)
+            return
+        content = (
+            f"고스톱 첫 도전 성공! 현재 받을 수 있는 금액 {fmt(result['cashout'])} BP · "
+            f"한 번 더 도전하거나 지금 받을 수 있습니다. "
+            f"오늘 남은 도박 {BP_DAILY_GAMBLE_LIMIT - int(result['plays'])}회"
+            if language == "ko"
+            else f"Go Stop first round won! Current cash-out: {fmt(result['cashout'])} BP. "
+            f"Continue or collect now. "
+            f"{BP_DAILY_GAMBLE_LIMIT - int(result['plays'])} gambling plays left today."
+        )
+        await send_public(interaction, content, view=view, language=language)
 
     await safe_command(interaction, run)
 
@@ -8186,6 +9151,13 @@ async def scheduled_tasks() -> None:
     for guild in bot.guilds:
         guild_id = str(guild.id)
         try:
+            earned_voice_minutes = await accrue_voice_bp(guild)
+            if earned_voice_minutes:
+                logger.info(
+                    "Granted voice BP for %s minutes in guild %s",
+                    earned_voice_minutes,
+                    guild_id,
+                )
             overdue_count = await apply_credit_overdue_penalties(guild_id)
             if overdue_count:
                 logger.info(
@@ -8284,6 +9256,11 @@ def organize_command_categories(tree: app_commands.CommandTree) -> None:
     for name in (
         "register",
         "balance",
+        "bp",
+        "attendance",
+        "lottery",
+        "black-white",
+        "go-stop",
         "tier",
         "history",
         "leaderboard",
@@ -8293,7 +9270,7 @@ def organize_command_categories(tree: app_commands.CommandTree) -> None:
         "level-request-status",
     ):
         move_tree_command(name, categories["profile"])
-    for name in ("transfer", "exchange", "deposit"):
+    for name in ("transfer", "exchange", "deposit", "convert-bp"):
         move_tree_command(name, categories["savings"])
     for name in (
         "mint",
