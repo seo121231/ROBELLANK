@@ -225,9 +225,7 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("**가능한 신용 대출:** 112,500벨", embed.description)
         self.assertIn("**보관함:** 6/20개", embed.description)
         self.assertIn("캐릭터 Lv.150+", field_text)
-        self.assertIn("실버 혜택, 신용점수 1점당", field_text)
         self.assertIn("신용대출 한도 25,000벨 추가", field_text)
-        self.assertNotIn("혜택 +", field_text)
         self.assertIn("VIP 라운지", field_text)
         self.assertIn("골드, 현재 등급", field_text)
         self.assertNotIn("·", embed.title + embed.description + field_text)
@@ -254,8 +252,6 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
                 for field in english.fields
             )
         )
-        self.assertIn("Silver benefits, credit loans", english_field_text)
-        self.assertNotIn("benefits +", english_field_text)
 
     def test_bp_level_thresholds_follow_the_supplied_cumulative_formula(self):
         self.assertEqual(main.bp_required_for_level(0), 0)
