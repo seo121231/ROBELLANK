@@ -188,82 +188,77 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main.credit_loan_limit(50), 150_000)
         self.assertEqual(main.credit_loan_limit(50, 25_000), 150_000)
 
-    def test_guild_leaders_start_at_platinum_with_twenty_five_human_members(self):
-        guild = SimpleNamespace(
-            owner_id=900001,
-            member_count=26,
-            members=[
-                *[SimpleNamespace(bot=False) for _ in range(25)],
-                SimpleNamespace(bot=True),
-            ],
-        )
+    def test_guild_leader_role_does_not_override_manually_assigned_tier(self):
         member = SimpleNamespace(
             id=900002,
-            guild=guild,
+            guild=SimpleNamespace(owner_id=900001),
             roles=[SimpleNamespace(id=int(main.GUILD_LEADER_ROLE_ID), name="길드장")],
         )
 
-        self.assertTrue(main.guild_leader_starts_at_platinum(member))
-        self.assertEqual(main.tier_for(member), "platinum")
-        self.assertTrue(
-            main.is_ally_guild_master(member),
-        )
-        self.assertEqual(
-            main.eligible_tier({}, guild_leader_start=True),
-            "platinum",
-        )
-
-        guild.member_count = 25
-        guild.members = [
-            *[SimpleNamespace(bot=False) for _ in range(24)],
-            SimpleNamespace(bot=True),
-        ]
-        self.assertFalse(main.guild_leader_starts_at_platinum(member))
         self.assertEqual(main.tier_for(member), "bronze")
+        self.assertTrue(main.is_ally_guild_master(member))
+        self.assertEqual(main.eligible_tier({}), "bronze")
+        self.assertFalse(main.intents.members)
 
-    def test_human_member_count_excludes_all_cached_bots(self):
-        guild = SimpleNamespace(
-            member_count=27,
-            members=[
-                *[SimpleNamespace(bot=False) for _ in range(25)],
-                SimpleNamespace(bot=True),
-                SimpleNamespace(bot=True),
-            ],
+    def test_tier_overview_embed_shows_all_benefits_and_current_progress(self):
+        progress = {
+            "account_id": 123,
+            "character_level": 80,
+            "leaderboard_level": 50,
+            "credit_score": 55,
+            "bell_savings": 50_000,
+            "bank_transactions": 2,
+            "used_commands": set(main.BASIC_TIER_USAGE_KEYS),
+        }
+        settings = {
+            "platinum_loan_bonus": 25_000,
+            "vip_deposit_rate_bonus": 0.05,
+        }
+
+        embed = main.build_tier_overview_embed(
+            tier_key="gold",
+            eligible="gold",
+            credit_score=55,
+            credit_limit=137_500,
+            loan_used=25_000,
+            stored=6,
+            storage_limit=20,
+            progress=progress,
+            settings=settings,
+            language="ko",
         )
 
-        self.assertEqual(main.human_member_count(guild), 25)
-
-    def test_human_member_count_waits_for_a_complete_member_cache(self):
-        guild = SimpleNamespace(
-            member_count=26,
-            members=[SimpleNamespace(bot=False) for _ in range(25)],
+        field_text = "\n".join(
+            f"{field.name}\n{field.value}" for field in embed.fields
         )
+        self.assertEqual(len(embed.fields), 9)
+        self.assertIn("현재 등급 **골드**", embed.description)
+        self.assertIn("잔여 112,500벨", field_text)
+        self.assertIn("캐릭터 Lv.150+", field_text)
+        self.assertIn("신용대출 한도 25,000벨 추가", field_text)
+        self.assertIn("VIP 라운지", field_text)
+        self.assertIn("골드 · 현재 등급", field_text)
 
-        self.assertEqual(main.human_member_count(guild), 0)
-        self.assertTrue(main.intents.members)
-
-    def test_guild_leader_tier_summary_translates_to_english(self):
-        summary = (
-            "등급: **플래티넘** · 신용점수 50/100\n"
-            "조건 충족 등급: 플래티넘 (역할은 운영진이 직접 지정)\n"
-            "혜택: 골드 혜택 + 신용대출 25,000벨 추가 한도 · "
-            "은행 의뢰(구매 수수료 30%)\n"
-            "관리자 확인 레벨: 캐릭터 0 · 리더보드 0\n"
-            "은행 이용: 기본 명령 0/5 · 완료 거래 0/10 · 벨 예금 0/200,000\n"
-            "신용대출 한도 150,000벨 · 사용 0벨 · 남은 한도 150,000벨\n"
-            "아이템 보관함 0/0개 · 신규 대출 기본 기간 0일 · 연장 0일/0회\n"
-            "길드장 인원 조건으로 은행 내 플래티넘 혜택이 적용 중입니다. "
-            "Discord 역할은 봇이 변경하지 않습니다.\n"
-            "캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, "
-            "리더보드 레벨도 관리자가 입력합니다. "
-            "등급 역할은 조건 충족과 별도로 운영진이 직접 부여합니다."
+        english = main.build_tier_overview_embed(
+            tier_key="gold",
+            eligible="gold",
+            credit_score=55,
+            credit_limit=137_500,
+            loan_used=25_000,
+            stored=6,
+            storage_limit=20,
+            progress=progress,
+            settings=settings,
+            language="en",
         )
-
-        translated = translate_message(summary, "en")
-
-        self.assertIn("25,000 Bell credit-limit bonus", translated)
-        self.assertIn("Guild leader member count qualifies you", translated)
-        self.assertNotIn("English translation unavailable", translated)
+        self.assertIn("Your role tier: **Gold**", english.description)
+        self.assertTrue(
+            any(
+                field.name == "Platinum"
+                and "25,000 Bell credit-limit bonus" in field.value
+                for field in english.fields
+            )
+        )
 
     def test_bp_level_thresholds_follow_the_supplied_cumulative_formula(self):
         self.assertEqual(main.bp_required_for_level(0), 0)

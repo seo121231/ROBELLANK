@@ -44,9 +44,16 @@ MESSAGE_CHUNK_LIMIT = 1800
 CATEGORY_PAGE_SIZE = 25
 HELP_PAGE_SIZE = 12
 GUILD_LEADER_ROLE_ID = "1524378401132118066"
-GUILD_LEADER_PLATINUM_MIN_MEMBERS = 25
 CREDIT_LOAN_PER_SCORE_POINT = 2_500
 PLATINUM_CREDIT_LOAN_BONUS = 25_000
+TIER_COLORS = {
+    "bronze": 0xB87333,
+    "silver": 0xAEB8C4,
+    "gold": 0xD7B43B,
+    "platinum": 0x63B8C1,
+    "ace": 0x9470DB,
+    "vip": 0xD76AA8,
+}
 COMMAND_CATEGORIES = (
     ("profile", "Accounts, balances, tier, history, and settings"),
     ("services", "Loans and bank storage"),
@@ -453,6 +460,14 @@ TIERS = [
 ]
 TIER_ORDER = {key: rank for key, _, rank, _ in TIERS}
 TIER_NAME = {key: label for key, label, _, _ in TIERS}
+TIER_NAME_EN = {
+    "bronze": "Bronze",
+    "silver": "Silver",
+    "gold": "Gold",
+    "platinum": "Platinum",
+    "ace": "Ace",
+    "vip": "VIP",
+}
 TIER_ROLE = {key: role_id for key, _, _, role_id in TIERS}
 TIER_ROLE_BY_ID = {role_id: key for key, role_id in TIER_ROLE.items()}
 TIER_REQUIREMENTS = {
@@ -566,8 +581,6 @@ def tier_for(member: discord.abc.User | discord.Member) -> str:
         tier = role_tier(role)
         if tier is not None:
             matched_tiers.append(tier)
-    if guild_leader_starts_at_platinum(member):
-        matched_tiers.append("platinum")
     return max(matched_tiers, key=TIER_ORDER.__getitem__, default="bronze")
 
 
@@ -616,6 +629,10 @@ def tier_at_least(tier: str, minimum: str) -> bool:
     return TIER_ORDER.get(tier, 0) >= TIER_ORDER[minimum]
 
 
+def tier_display_name(tier: str, language: str) -> str:
+    return TIER_NAME_EN[tier] if language == "en" else TIER_NAME[tier]
+
+
 def role_tier(role: discord.Role | object) -> str | None:
     role_name = str(getattr(role, "name", ""))
     bracket_tags = re.findall(r"\[([^\[\]]+)\]", role_name)
@@ -659,11 +676,7 @@ def validate_market_opinion_score(
         )
 
 
-def eligible_tier(
-    progress: dict[str, object], *, guild_leader_start: bool = False
-) -> str:
-    if guild_leader_start:
-        return "platinum"
+def eligible_tier(progress: dict[str, object]) -> str:
     if not progress.get("account_id"):
         return "bronze"
     character = int(progress.get("character_level", 0) or 0)
@@ -2022,36 +2035,9 @@ async def safe_command(interaction: discord.Interaction, action) -> None:
 
 intents = discord.Intents.none()
 intents.guilds = True
-intents.members = True
 intents.guild_messages = True
 intents.voice_states = True
 bot = BankBot()
-
-
-def human_member_count(guild: discord.Guild) -> int:
-    member_count = getattr(guild, "member_count", None)
-    if member_count is None:
-        return 0
-    cached_members = getattr(guild, "members", [])
-    if len(cached_members) == member_count:
-        return sum(not member.bot for member in cached_members)
-    # Do not infer a human count from member_count: it includes every bot.
-    return 0
-
-
-def guild_leader_starts_at_platinum(member: discord.abc.User | discord.Member) -> bool:
-    guild = getattr(member, "guild", None)
-    if guild is None:
-        return False
-    member_id = getattr(member, "id", None)
-    is_guild_leader = member_id == getattr(guild, "owner_id", None) or any(
-        str(getattr(role, "id", "")) == GUILD_LEADER_ROLE_ID
-        for role in getattr(member, "roles", [])
-    )
-    return (
-        is_guild_leader
-        and human_member_count(guild) >= GUILD_LEADER_PLATINUM_MIN_MEMBERS
-    )
 
 
 @bot.event
@@ -2798,12 +2784,291 @@ async def bp_go_stop(
     await safe_command(interaction, run)
 
 
+def tier_requirement_text(tier_key: str, language: str) -> str:
+    if tier_key == "bronze":
+        return "기본" if language == "ko" else "Base tier"
+
+    requirements = TIER_REQUIREMENTS[tier_key]
+    if language == "en":
+        parts = [
+            f"Character Lv. {requirements['character_level']}+",
+            f"Leaderboard Lv. {requirements['leaderboard_level']}+",
+            f"Credit {requirements['credit_score']}+",
+        ]
+        if tier_key == "gold":
+            parts.append(f"Account + all {len(BASIC_TIER_USAGE_KEYS)} basic commands")
+        if tier_key == "platinum":
+            parts.extend(
+                [
+                    f"{fmt(requirements['bell_savings'])} Bell savings",
+                    f"{fmt(requirements['bank_transactions'])}+ completed transactions",
+                ]
+            )
+        return " · ".join(parts)
+
+    parts = [
+        f"캐릭터 Lv.{requirements['character_level']}+",
+        f"리더보드 Lv.{requirements['leaderboard_level']}+",
+        f"신용 {requirements['credit_score']}점+",
+    ]
+    if tier_key == "gold":
+        parts.append(f"계좌 개설 · 기본 명령 {len(BASIC_TIER_USAGE_KEYS)}종 이용")
+    if tier_key == "platinum":
+        parts.extend(
+            [
+                f"벨 예금 {fmt(requirements['bell_savings'])}+",
+                f"완료 거래 {fmt(requirements['bank_transactions'])}+건",
+            ]
+        )
+    return " · ".join(parts)
+
+
+def tier_benefit_text(
+    tier_key: str, settings: dict[str, object], language: str
+) -> str:
+    platinum_bonus = fmt(settings["platinum_loan_bonus"])
+    vip_rate = settings["vip_deposit_rate_bonus"]
+    if language == "en":
+        benefits = {
+            "bronze": "Deposits and withdrawals · no loans",
+            "silver": "Bronze benefits + item/material collateral loans",
+            "gold": (
+                "Silver benefits + credit loans at 2,500 Bells per score point "
+                "· loan extensions"
+            ),
+            "platinum": (
+                f"Gold benefits + {platinum_bonus} Bell credit-limit bonus "
+                "· bank requests (30% service fee)"
+            ),
+            "ace": (
+                "Platinum benefits + 0.5 percentage-point lower loan interest "
+                "· request fee reduced by 5 points"
+            ),
+            "vip": (
+                f"Ace benefits + {vip_rate}%p deposit interest "
+                "(0.2%p base) · VIP lounge"
+            ),
+        }
+    else:
+        benefits = {
+            "bronze": "입금·출금 가능 · 대출 불가",
+            "silver": "브론즈 혜택 + 아이템·재료 담보 대출",
+            "gold": (
+                "실버 혜택 + 신용점수 1점당 2,500벨 신용 대출 · 대출 기간 연장"
+            ),
+            "platinum": (
+                f"골드 혜택 + 신용대출 한도 {platinum_bonus}벨 추가 "
+                "· 은행 의뢰(수수료 30%)"
+            ),
+            "ace": (
+                "플래티넘 혜택 + 대출 이자 0.5%p 인하 · 의뢰 수수료 5%p 감소"
+            ),
+            "vip": (
+                f"에이스 혜택 + 예금 이자 {vip_rate}%p 추가(기본 0.2%) "
+                "· VIP 라운지"
+            ),
+        }
+    return benefits[tier_key]
+
+
+def tier_progress_bar(value: int, target: int, width: int = 8) -> str:
+    if target <= 0:
+        return "▰" * width
+    filled = min(width, max(0, round(width * value / target)))
+    return "▰" * filled + "▱" * (width - filled)
+
+
+def build_tier_overview_embed(
+    *,
+    tier_key: str,
+    eligible: str,
+    credit_score: int,
+    credit_limit: int,
+    loan_used: int,
+    stored: int,
+    storage_limit: int,
+    progress: dict[str, object],
+    settings: dict[str, object],
+    language: str,
+) -> discord.Embed:
+    language = "en" if language == "en" else "ko"
+    english = language == "en"
+    ordered_tiers = sorted(TIER_ORDER, key=TIER_ORDER.__getitem__)
+    tier_name = tier_display_name(tier_key, language)
+    eligible_name = tier_display_name(eligible, language)
+    title = "ROBELLANK · BANK TIER" if english else "ROBELLANK · 은행 등급"
+    description = (
+        f"Your role tier: **{tier_name}** · Credit score **{credit_score}/100**\n"
+        f"Requirements met: **{eligible_name}** · Staff assign all tier roles."
+        if english
+        else f"현재 등급 **{tier_name}** · 신용점수 **{credit_score}/100**\n"
+        f"조건 충족 등급 **{eligible_name}** · 등급 역할은 운영진이 부여합니다."
+    )
+    embed = discord.Embed(
+        title=title,
+        description=description,
+        color=TIER_COLORS[tier_key],
+    )
+    embed.set_author(
+        name="MEMBER BENEFITS" if english else "MEMBER BENEFITS · 등급 안내"
+    )
+    embed.add_field(
+        name="Credit loan" if english else "신용대출",
+        value=(
+            f"Limit **{fmt(credit_limit)} B** · Used {fmt(loan_used)} B · "
+            f"Available {fmt(max(0, credit_limit - loan_used))} B"
+            if english and tier_at_least(tier_key, "gold")
+            else "Available from Gold tier"
+            if english
+            else f"한도 **{fmt(credit_limit)}벨** · 사용 {fmt(loan_used)}벨 · "
+            f"잔여 {fmt(max(0, credit_limit - loan_used))}벨"
+            if tier_at_least(tier_key, "gold")
+            else "골드 등급부터 신청할 수 있습니다"
+        ),
+        inline=True,
+    )
+    embed.add_field(
+        name="Bank storage" if english else "은행 보관함",
+        value=(
+            f"{fmt(stored)} / {fmt(storage_limit)} items"
+            if english and storage_limit > 0
+            else f"{fmt(stored)} items · not configured"
+            if english
+            else f"{fmt(stored)} / {fmt(storage_limit)}개"
+            if storage_limit > 0
+            else f"{fmt(stored)}개 · 한도 미설정"
+        ),
+        inline=True,
+    )
+    used_commands = len(
+        set(progress.get("used_commands", ()) or ()).intersection(
+            BASIC_TIER_USAGE_KEYS
+        )
+    )
+    progress_lines = [
+        (
+            f"Character {fmt(progress['character_level'])} · "
+            f"Leaderboard {fmt(progress['leaderboard_level'])} · "
+            f"Credit {credit_score}"
+            if english
+            else f"캐릭터 {fmt(progress['character_level'])} · "
+            f"리더보드 {fmt(progress['leaderboard_level'])} · 신용 {credit_score}"
+        ),
+        (
+            f"Basic commands {used_commands}/5 · Transactions "
+            f"{fmt(progress['bank_transactions'])}/10 · Savings "
+            f"{fmt(progress['bell_savings'])}/200,000 B"
+            if english
+            else f"기본 명령 {used_commands}/5 · 완료 거래 "
+            f"{fmt(progress['bank_transactions'])}/10 · 벨 예금 "
+            f"{fmt(progress['bell_savings'])}/200,000"
+        ),
+    ]
+    next_tier = next(
+        (
+            key
+            for key in ordered_tiers
+            if TIER_ORDER[key] == TIER_ORDER[eligible] + 1
+        ),
+        None,
+    )
+    if next_tier:
+        requirements = TIER_REQUIREMENTS[next_tier]
+        bar_lines = [
+            f"Character {tier_progress_bar(int(progress['character_level']), requirements['character_level'])} "
+            f"{fmt(progress['character_level'])}/{fmt(requirements['character_level'])}"
+            if english
+            else f"캐릭터 {tier_progress_bar(int(progress['character_level']), requirements['character_level'])} "
+            f"{fmt(progress['character_level'])}/{fmt(requirements['character_level'])}",
+            f"Leaderboard {tier_progress_bar(int(progress['leaderboard_level']), requirements['leaderboard_level'])} "
+            f"{fmt(progress['leaderboard_level'])}/{fmt(requirements['leaderboard_level'])}"
+            if english
+            else f"리더보드 {tier_progress_bar(int(progress['leaderboard_level']), requirements['leaderboard_level'])} "
+            f"{fmt(progress['leaderboard_level'])}/{fmt(requirements['leaderboard_level'])}",
+            f"Credit {tier_progress_bar(credit_score, requirements['credit_score'])} "
+            f"{credit_score}/{fmt(requirements['credit_score'])}"
+            if english
+            else f"신용 {tier_progress_bar(credit_score, requirements['credit_score'])} "
+            f"{credit_score}/{fmt(requirements['credit_score'])}",
+        ]
+        if next_tier == "gold":
+            bar_lines.append(
+                (
+                    f"Basic bank commands {used_commands}/5"
+                    if english
+                    else f"기본 은행 명령 {used_commands}/5"
+                )
+            )
+        elif next_tier == "platinum":
+            bar_lines.extend(
+                [
+                    (
+                        f"Bell savings {fmt(progress['bell_savings'])}/"
+                        f"{fmt(requirements['bell_savings'])}"
+                        if english
+                        else f"벨 예금 {fmt(progress['bell_savings'])}/"
+                        f"{fmt(requirements['bell_savings'])}"
+                    ),
+                    (
+                        f"Transactions {fmt(progress['bank_transactions'])}/"
+                        f"{fmt(requirements['bank_transactions'])}"
+                        if english
+                        else f"완료 거래 {fmt(progress['bank_transactions'])}/"
+                        f"{fmt(requirements['bank_transactions'])}"
+                    ),
+                ]
+            )
+        progress_lines.append(
+            (
+                f"Next: {tier_display_name(next_tier, language)}\n" + "\n".join(bar_lines)
+                if english
+                else f"다음 등급: {tier_display_name(next_tier, language)}\n" + "\n".join(bar_lines)
+            )
+        )
+    else:
+        progress_lines.append(
+            "All qualification levels reached."
+            if english
+            else "최고 등급의 자격 조건을 충족했습니다."
+        )
+    embed.add_field(
+        name="Progress" if english else "은행 이용 및 승급 진행",
+        value="\n".join(progress_lines),
+        inline=False,
+    )
+
+    current_suffix = " · CURRENT" if english else " · 현재 등급"
+    for key in ordered_tiers:
+        display_name = tier_display_name(key, language)
+        if key == tier_key:
+            display_name += current_suffix
+        embed.add_field(
+            name=display_name,
+            value=(
+                f"**Requirements:** {tier_requirement_text(key, language)}\n"
+                f"**Benefits:** {tier_benefit_text(key, settings, language)}"
+                if english
+                else f"**조건** {tier_requirement_text(key, language)}\n"
+                f"**혜택** {tier_benefit_text(key, settings, language)}"
+            ),
+            inline=True,
+        )
+    embed.set_footer(
+        text=(
+            "Tier benefits use staff-assigned Discord roles."
+            if english
+            else "등급 혜택은 운영진이 부여한 Discord 역할을 기준으로 적용됩니다."
+        )
+    )
+    return embed
+
+
 @bot.tree.command(name="tier", description="내 등급, 신용점수, 은행 혜택을 확인합니다")
 async def tier(interaction: discord.Interaction) -> None:
     async def run():
         guild_id = require_guild(interaction)
+        language = await get_user_language(interaction.user.id)
         tier_key = tier_for(interaction.user)
-        leader_start = guild_leader_starts_at_platinum(interaction.user)
         progress = await load_member_tier_progress(
             guild_id, str(interaction.user.id)
         )
@@ -2819,7 +3084,9 @@ async def tier(interaction: discord.Interaction) -> None:
                 guild_id,
             )
             settings = await conn.fetchrow(
-                "SELECT platinum_loan_bonus,loan_term_days,loan_extension_days,loan_extension_limit FROM bank_tier_settings WHERE guild_id=$1",
+                """SELECT platinum_loan_bonus,vip_deposit_rate_bonus,
+                          loan_term_days,loan_extension_days,loan_extension_limit
+                     FROM bank_tier_settings WHERE guild_id=$1""",
                 guild_id,
             )
             currency_row = await get_currency(conn, guild_id, BELL_CURRENCY_NAME)
@@ -2845,51 +3112,19 @@ async def tier(interaction: discord.Interaction) -> None:
                 "SELECT COALESCE(SUM(quantity),0) FROM bank_vault_items WHERE account_id=$1",
                 acct["id"],
             )
-        benefits = {
-            "bronze": "입금·출금 가능 · 대출 신청 불가",
-            "silver": "브론즈 혜택 + 아이템·재료 담보 대출",
-            "gold": "실버 혜택 + 신용점수 1점당 2,500벨 신용 대출 · 대출 기간 연장",
-            "platinum": (
-                "골드 혜택 + 신용대출 25,000벨 추가 한도 · 은행 의뢰(구매 수수료 30%)"
-            ),
-            "ace": "플래티넘 혜택 + 대출 이자 0.5%p 인하 · 의뢰 수수료 5%p 감소",
-            "vip": "에이스 혜택 + 예금 이자 0.05%p 추가(기본 0.2%) · VIP 라운지",
-        }[tier_key]
-        vip_bonus = (
-            f"\nVIP 예금 추가 이율: +{settings['vip_deposit_rate_bonus']}%p"
-            if tier_key == "vip"
-            else ""
+        embed = build_tier_overview_embed(
+            tier_key=tier_key,
+            eligible=eligible_tier(progress),
+            credit_score=int(acct["credit_score"]),
+            credit_limit=int(credit_limit),
+            loan_used=int(exposure),
+            stored=int(stored),
+            storage_limit=int(storage_limit),
+            progress=progress,
+            settings=dict(settings),
+            language=language,
         )
-        used_basic_commands = len(
-            set(progress["used_commands"]).intersection(BASIC_TIER_USAGE_KEYS)
-        )
-        progress_summary = (
-            f"관리자 확인 레벨: 캐릭터 {fmt(progress['character_level'])} · "
-            f"리더보드 {fmt(progress['leaderboard_level'])}\n"
-            f"은행 이용: 기본 명령 {used_basic_commands}/5 · "
-            f"완료 거래 {fmt(progress['bank_transactions'])}/10 · "
-            f"벨 예금 {fmt(progress['bell_savings'])}/200,000\n"
-        )
-        eligible = eligible_tier(progress, guild_leader_start=leader_start)
-        leader_note = (
-            "\n길드장 인원 조건으로 은행 내 플래티넘 혜택이 적용 중입니다. Discord 역할은 봇이 변경하지 않습니다."
-            if leader_start
-            else ""
-        )
-        await send_private(
-            interaction,
-            f"등급: **{TIER_NAME[tier_key]}** · 신용점수 {acct['credit_score']}/100\n"
-            f"조건 충족 등급: {TIER_NAME[eligible]} (역할은 운영진이 직접 지정)\n"
-            f"혜택: {benefits}\n"
-            f"{progress_summary}"
-            f"신용대출 한도 {fmt(credit_limit)}벨 · 사용 {fmt(exposure)}벨 · "
-            f"남은 한도 {fmt(max(0, credit_limit - int(exposure)))}벨\n"
-            f"아이템 보관함 {fmt(stored)}/{fmt(storage_limit)}개 · "
-            f"신규 대출 기본 기간 {fmt(settings['loan_term_days'])}일"
-            f" · 연장 {fmt(settings['loan_extension_days'])}일/{fmt(settings['loan_extension_limit'])}회"
-            f"{vip_bonus}{leader_note}\n"
-            "캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨도 관리자가 입력합니다. 등급 역할은 조건 충족과 별도로 운영진이 직접 부여합니다.",
-        )
+        await send_public(interaction, embed=embed, language=language)
 
     await safe_command(interaction, run)
 
