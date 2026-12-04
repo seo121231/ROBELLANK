@@ -4,7 +4,7 @@ import re
 SUPPORTED_LANGUAGES = {"ko", "en"}
 
 STATIC_EN = {
-    "서버 안에서만 사용할 수 있습니다.": "This command can only be used in a server.",
+    "서버에서만 사용할 수 있습니다.": "This command can only be used in a server.",
     "서버 사용자 선택 메뉴에서 사용자를 선택하세요.": "Select a server member from the user picker.",
     "송금 대상을 먼저 선택하세요.": "Choose a transfer recipient first.",
     "정수를 입력하세요.": "Enter a whole number.",
@@ -256,7 +256,7 @@ STATIC_EN = {
     "보유 주식과 평가액을 확인합니다": "View your shares and estimated value",
     "은행 봇 사용법과 전체 명령어를 확인합니다": "View bank bot help and all commands",
     "주요 명령어를 안내합니다": "Show commonly used commands",
-    "봇 응답 언어를 한국어 또는 English로 설정합니다": "Set the bot response language to Korean or English",
+    "봇 응답 언어를 한국어 또는 영어로 설정합니다": "Set the bot response language to Korean or English",
     "골드 이상: 벨 신용 대출을 신청합니다": "Gold tier and above: apply for a Bell credit loan",
     "실버 이상: 게임에서 확인받을 담보 대출을 신청합니다": "Silver tier and above: apply for an in-game collateral loan",
     "내 대출 목록": "List your loans",
@@ -318,7 +318,7 @@ STATIC_EN = {
     "확인된 시장 소식을 등록합니다": "Post verified market news",
     "길드 관계자를 지정합니다 (종목별 최대 2명)": "Assign a guild officer (up to 2 per stock)",
     "길드 관계자 지정을 해제합니다": "Remove a guild officer assignment",
-    "내 최근 은행·주식 거래내역을 확인합니다": "View your recent bank and stock transactions",
+    "내 최근 은행·주식 거래 내역을 확인합니다": "View your recent bank and stock transactions",
 }
 
 LABEL_EN = (
@@ -370,7 +370,7 @@ PATTERNS = [
     (
         re.compile(
             r"^캐릭터 레벨 신청 #(?P<id>\d+)을 접수했습니다\. 신청 레벨 "
-            r"(?P<level>[\d,]+)\. 관리자가 확인 후 지정합니다\.$",
+            r"(?P<level>[\d,]+)\. 관리자가 확인한 뒤 지정합니다\.$",
             re.S,
         ),
         lambda m: f"Character level request #{m['id']} submitted for level {m['level']}. An administrator will verify and assign it.",

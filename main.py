@@ -574,7 +574,7 @@ def normalize_name(value: str) -> str:
 
 def require_guild(interaction: discord.Interaction) -> str:
     if not interaction.guild_id:
-        raise ValueError("서버 안에서만 사용할 수 있습니다.")
+        raise ValueError("서버에서만 사용할 수 있습니다.")
     return str(interaction.guild_id)
 
 
@@ -3011,7 +3011,7 @@ async def request_character_level(
         await send_private(
             interaction,
             f"캐릭터 레벨 신청 #{request['id']}을 접수했습니다. "
-            f"신청 레벨 {fmt(level)}. 관리자가 확인 후 지정합니다.",
+            f"신청 레벨 {fmt(level)}. 관리자가 확인한 뒤 지정합니다.",
         )
 
     await safe_command(interaction, run)
@@ -5134,7 +5134,7 @@ class MemberSelectView(discord.ui.View):
         )
 
 
-@bot.tree.command(name="language", description="봇 응답 언어를 한국어 또는 English로 설정합니다")
+@bot.tree.command(name="language", description="봇 응답 언어를 한국어 또는 영어로 설정합니다")
 @app_commands.choices(
     language=[
         app_commands.Choice(name="한국어", value="ko"),
@@ -6873,7 +6873,7 @@ async def set_vip_lounge_channel(
 ) -> None:
     guild = interaction.guild
     if guild is None:
-        await send_private(interaction, "서버 안에서만 사용할 수 있습니다.")
+        await send_private(interaction, "서버에서만 사용할 수 있습니다.")
         return
     vip_role = find_tier_role(guild, "vip")
     if vip_role is None:
@@ -9073,7 +9073,7 @@ async def market_officer_remove(
 bot.tree.add_command(market_group)
 
 
-@bot.tree.command(name="history", description="내 최근 은행·주식 거래내역을 확인합니다")
+@bot.tree.command(name="history", description="내 최근 은행·주식 거래 내역을 확인합니다")
 async def history(interaction: discord.Interaction) -> None:
     async def run():
         guild_id = require_guild(interaction)
