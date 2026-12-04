@@ -2772,40 +2772,40 @@ def tier_benefit_text(
     if language == "en":
         benefits = {
             "bronze": "Deposits and withdrawals, no loans",
-            "silver": "Bronze benefits + item/material collateral loans",
+            "silver": "Bronze benefits, item/material collateral loans",
             "gold": (
-                "Silver benefits + credit loans at 2,500 Bells per score point "
+                "Silver benefits, credit loans at 2,500 Bells per score point"
                 ", loan extensions"
             ),
             "platinum": (
-                f"Gold benefits + {platinum_bonus} Bell credit-limit bonus "
+                f"Gold benefits, {platinum_bonus} Bell credit-limit bonus"
                 ", bank requests (30% service fee)"
             ),
             "ace": (
-                "Platinum benefits + 0.5 percentage-point lower loan interest "
+                "Platinum benefits, 0.5 percentage-point lower loan interest"
                 ", request fee reduced by 5 points"
             ),
             "vip": (
-                f"Ace benefits + {vip_rate}%p deposit interest "
+                f"Ace benefits, {vip_rate}%p deposit interest "
                 "(0.2%p base), VIP lounge"
             ),
         }
     else:
         benefits = {
             "bronze": "입금, 출금 가능, 대출 불가",
-            "silver": "브론즈 혜택 + 아이템, 재료 담보 대출",
+            "silver": "브론즈 혜택, 아이템, 재료 담보 대출",
             "gold": (
-                "실버 혜택 + 신용점수 1점당 2,500벨 신용 대출, 대출 기간 연장"
+                "실버 혜택, 신용점수 1점당 2,500벨 신용 대출, 대출 기간 연장"
             ),
             "platinum": (
-                f"골드 혜택 + 신용대출 한도 {platinum_bonus}벨 추가 "
+                f"골드 혜택, 신용대출 한도 {platinum_bonus}벨 추가"
                 ", 은행 의뢰(수수료 30%)"
             ),
             "ace": (
-                "플래티넘 혜택 + 대출 이자 0.5%p 인하, 의뢰 수수료 5%p 감소"
+                "플래티넘 혜택, 대출 이자 0.5%p 인하, 의뢰 수수료 5%p 감소"
             ),
             "vip": (
-                f"에이스 혜택 + 예금 이자 {vip_rate}%p 추가(기본 0.2%) "
+                f"에이스 혜택, 예금 이자 {vip_rate}%p 추가(기본 0.2%)"
                 ", VIP 라운지"
             ),
         }

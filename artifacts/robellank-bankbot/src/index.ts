@@ -567,7 +567,7 @@ async function handleTier(interaction: ChatInputCommandInteraction, tierKey: Tie
       `대출 기간: ${dueSettings}`,
       "",
       "**적용 혜택**",
-      ...benefits.map((benefit) => `• ${benefit}`),
+      benefits.join(", "),
       "",
       "동맹 길드장은 선택한 2명이 골드 등급으로 시작할 수 있습니다. 등급 역할은 봇이 부여하거나 변경하지 않습니다.",
     ].join("\n"),
