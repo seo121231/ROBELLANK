@@ -5896,8 +5896,8 @@ async def currency_list(interaction: discord.Interaction) -> None:
             )
         text = (
             "\n".join(
-                f"**{row['name']}** ({row['symbol']}) · 환전가치 {row['exchange_value']}"
-                f"{' · 기본재화' if row['is_base'] else ''} · 일 예금 {row['deposit_rate']}% · 일 대출 {row['loan_rate']}%"
+                f"**{row['name']}** ({row['symbol']}) · 환전가치 {row['exchange_value']:.2f}"
+                f"{' · 기본재화' if row['is_base'] else ''} · 일 예금 {row['deposit_rate']:.2f}% · 일 대출 {row['loan_rate']:.2f}%"
                 for row in rows
             )
             or "활성 재화가 없습니다."
