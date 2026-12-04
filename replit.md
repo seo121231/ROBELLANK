@@ -42,13 +42,14 @@ Discord 서버에서 가상 통화·계좌와 길드 가상주식 시장을 운�
 ## Product
 
 - Server-scoped bank accounts, wallet/deposit balances, transfers, currency exchange, daily interest, approval-based loans, and transaction history.
+- Separate server-scoped BP balances: +50 per user chat message, +25 per complete voice minute, +1,000 for daily attendance, and 1,000 BP converts to 1 Bell. Lottery, black/white, and Go Stop wagers share a 15-starts-per-KST-day cap.
 - Guild stock listings tracked by name, detailed issuer descriptions and quotes, user-to-user limit orders, portfolios, 7.5% sell fees, daily score-based price changes, and -10%~+10% random changes for stocks without an evaluation.
 - Administrator controls for currencies, account freezes, money supply, loans, listings, share issuance, scoring, and announcements.
 
 ## User preferences
 
 - Normal bot replies default to Korean. Slash command names remain English; command explanations in bot menus, forms, and `/help` follow each user's saved language. Discord's native slash-command picker descriptions follow each user's Discord client locale. Category action menus omit the category prefix from displayed action names while retaining the full command path internally. `/help` lists every top-level command and menu action with its description, split across pages when needed.
-- Expose eight top-level category commands plus `/help` and `/language`; each category command opens its own action picker. Do not add `/bank`, `/menu`, or slash-command autocomplete. Keep administrator actions under `/admin` with permission checks.
+- Expose six top-level category commands (`/profile`, `/services`, `/requests`, `/savings`, `/market`, `/admin`) plus `/help` and `/language`; each category command opens its own action picker. `/services` combines loans and bank storage; `/market` combines stock trading and market announcements. Do not add `/bank`, `/menu`, or slash-command autocomplete. Keep administrator actions under `/admin` with permission checks.
 - The investment system is a guild virtual-stock exchange based on the supplied ROBELLANK operating rules, not fixed-term investment products.
 
 ## Gotchas

@@ -37,48 +37,44 @@ BP_VOICE_REWARD_PER_MINUTE = 25
 BP_ATTENDANCE_REWARD = 1_000
 BP_BELL_EXCHANGE_RATE = 1_000
 BP_DAILY_GAMBLE_LIMIT = 15
+BP_GO_STOP_WIN_PERCENT = 49
+BP_GO_STOP_MULTIPLIER = Decimal("2")
 BP_MAX_BALANCE = 10**24 - 1
 MESSAGE_CHUNK_LIMIT = 1800
 CATEGORY_PAGE_SIZE = 25
 HELP_PAGE_SIZE = 12
 COMMAND_CATEGORIES = (
     ("profile", "Accounts, balances, tier, history, and settings"),
-    ("storage", "Bank storage and item requests"),
+    ("services", "Loans and bank storage"),
     ("requests", "Bank item requests"),
     ("savings", "Currency, transfers, exchanges, and deposits"),
-    ("loan", "Loan requests, repayments, and reviews"),
-    ("stocks", "Virtual stock trading and holdings"),
-    ("market", "Market announcements"),
+    ("market", "Virtual stocks, trading, and market announcements"),
     ("admin", "Administrative bank settings and account controls"),
 )
 CATEGORY_LABELS = {
     "profile": {"en": "Accounts", "ko": "계정"},
-    "storage": {"en": "Storage", "ko": "보관함"},
+    "services": {"en": "Services", "ko": "서비스"},
     "requests": {"en": "Requests", "ko": "의뢰"},
     "savings": {"en": "Savings", "ko": "저축"},
-    "loan": {"en": "Loans", "ko": "대출"},
-    "stocks": {"en": "Stocks", "ko": "주식"},
     "market": {"en": "Market", "ko": "시장"},
     "admin": {"en": "Admin", "ko": "관리자"},
 }
 COMMAND_DESCRIPTION_KO = {
     "profile": "계정, 잔액, 등급, 거래 내역 및 설정",
+    "services": "대출 및 은행 보관 서비스",
     "profile bp": "BP 잔액과 레벨을 확인합니다",
     "profile attendance": "오늘의 BP 출석 보상을 받습니다",
     "profile lottery": "BP를 걸고 즉석복권을 합니다",
     "profile black-white": "흑백을 골라 BP를 겁니다",
     "profile go-stop": "BP를 걸고 연속 도전 게임을 합니다",
-    "savings convert-bp": "BP를 벨로 환전합니다 (1,000BP = 1벨)",
-    "storage": "은행 보관 아이템",
+    "savings convert-bp": "BP를 벨로 환전합니다",
+    "services vault history": "내 최근 은행 보관 기록을 확인합니다",
     "requests": "은행 아이템 의뢰",
     "savings": "재화, 송금, 환전 및 예금",
-    "loan": "대출 신청, 상환 및 심사",
-    "stocks": "가상주식 거래와 보유 현황",
-    "market": "시장 공지 조회",
+    "market": "가상주식 거래, 보유 현황 및 시장 공지",
     "admin": "은행 설정과 계좌 관리",
     "language": "봇 응답 언어를 한국어 또는 영어로 설정합니다",
     "help": "은행 봇 사용법과 전체 명령어를 확인합니다",
-    "storage vault history": "내 최근 은행 보관 기록을 확인합니다",
     "admin credit": "신용점수와 조정 관리",
     "admin currency": "재화와 이자율 관리",
     "admin market": "주식 상장, 평가 및 시장 관리",
@@ -1098,6 +1094,12 @@ def bp_payout(stake: int, multiplier: Decimal | int | str) -> int:
     )
 
 
+def bp_go_stop_wins(roll: int) -> bool:
+    if not 0 <= roll <= 99:
+        raise ValueError("고스톱 추첨값은 0~99 사이여야 합니다.")
+    return roll < BP_GO_STOP_WIN_PERCENT
+
+
 def lottery_payout(stake: int, roll: int) -> tuple[int, str]:
     if not 0 <= roll <= 99:
         raise ValueError("복권 추첨값은 0~99 사이여야 합니다.")
@@ -1222,18 +1224,24 @@ async def settle_voice_session(
     return elapsed_minutes
 
 
+def active_voice_members(guild: discord.Guild) -> dict[str, str]:
+    voice_states = getattr(guild, "_voice_states", {})
+    active: dict[str, str] = {}
+    for raw_user_id, state in voice_states.items():
+        if state.channel is None:
+            continue
+        member = guild.get_member(int(raw_user_id))
+        if member is not None and not member.bot:
+            active[str(raw_user_id)] = str(state.channel.id)
+    return active
+
+
 async def reconcile_bp_voice_sessions() -> None:
     now = datetime.now(UTC)
     async with pool.acquire() as conn:
         async with conn.transaction():
             for guild in bot.guilds:
-                active_members = {
-                    str(state.member.id): str(state.channel.id)
-                    for state in guild.voice_states.values()
-                    if state.channel is not None
-                    and state.member is not None
-                    and not state.member.bot
-                }
+                active_members = active_voice_members(guild)
                 await conn.execute(
                     """DELETE FROM bank_bp_voice_sessions
                         WHERE guild_id=$1 AND discord_user_id <> ALL($2::text[])""",
@@ -1258,13 +1266,7 @@ async def reconcile_bp_voice_sessions() -> None:
 
 async def accrue_voice_bp(guild: discord.Guild) -> int:
     now = datetime.now(UTC)
-    active_members = {
-        str(state.member.id): str(state.channel.id)
-        for state in guild.voice_states.values()
-        if state.channel is not None
-        and state.member is not None
-        and not state.member.bot
-    }
+    active_members = active_voice_members(guild)
     total_minutes = 0
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -1347,11 +1349,15 @@ async def play_simple_bp_gamble(
             if new_balance > BP_MAX_BALANCE:
                 raise ValueError("BP 잔액 한도를 초과하는 결과입니다.")
             await conn.execute(
-                """UPDATE bank_bp_accounts SET balance=$3
+                """UPDATE bank_bp_accounts
+                      SET balance=$3,
+                          lifetime_earned=LEAST(lifetime_earned+$4,$5)
                     WHERE guild_id=$1 AND discord_user_id=$2""",
                 guild_id,
                 user_id,
                 new_balance,
+                payout,
+                BP_MAX_BALANCE,
             )
     return new_balance, plays
 
@@ -1428,6 +1434,16 @@ async def resolve_go_stop(
 ) -> dict[str, object]:
     async with pool.acquire() as conn:
         async with conn.transaction():
+            identity = await conn.fetchrow(
+                """SELECT guild_id,discord_user_id FROM bank_bp_go_stop_sessions
+                    WHERE id=$1::uuid""",
+                session_id,
+            )
+            if identity is None or str(identity["discord_user_id"]) != user_id:
+                raise ValueError("이 고스톱 도전을 찾을 수 없습니다.")
+            bp = await get_bp_account(
+                conn, str(identity["guild_id"]), user_id, lock=True
+            )
             session = await conn.fetchrow(
                 """SELECT id,guild_id,discord_user_id,wager,cashout_amount,rounds,status
                      FROM bank_bp_go_stop_sessions
@@ -1448,7 +1464,9 @@ async def resolve_go_stop(
                     )
                     return {"status": "lost", "cashout": 0, "rounds": session["rounds"]}
                 cashout = min(
-                    bp_payout(int(session["cashout_amount"]), "1.5"),
+                    bp_payout(
+                        int(session["cashout_amount"]), BP_GO_STOP_MULTIPLIER
+                    ),
                     BP_MAX_BALANCE,
                 )
                 rounds = int(session["rounds"]) + 1
@@ -1463,19 +1481,19 @@ async def resolve_go_stop(
                 return {"status": "active", "cashout": cashout, "rounds": rounds}
 
             if action == "cashout":
-                bp = await get_bp_account(
-                    conn, str(session["guild_id"]), user_id, lock=True
-                )
                 cashout = min(
                     int(session["cashout_amount"]),
                     BP_MAX_BALANCE - int(bp["balance"]),
                 )
                 await conn.execute(
-                    """UPDATE bank_bp_accounts SET balance=balance+$3
+                    """UPDATE bank_bp_accounts
+                          SET balance=balance+$3,
+                              lifetime_earned=LEAST(lifetime_earned+$3,$4)
                         WHERE guild_id=$1 AND discord_user_id=$2""",
                     str(session["guild_id"]),
                     user_id,
                     cashout,
+                    BP_MAX_BALANCE,
                 )
                 await conn.execute(
                     """UPDATE bank_bp_go_stop_sessions
@@ -1499,9 +1517,9 @@ async def reply_bp_component(
 ) -> None:
     content = korean if language == "ko" else english
     if interaction.response.is_done():
-        await interaction.followup.send(content, ephemeral=True)
+        await interaction.followup.send(content)
     else:
-        await interaction.response.send_message(content, ephemeral=True)
+        await interaction.response.send_message(content)
 
 
 class GoStopView(discord.ui.View):
@@ -1541,7 +1559,9 @@ class GoStopView(discord.ui.View):
                 self.session_id,
                 str(interaction.user.id),
                 action,
-                wins=secrets.randbelow(2) == 1 if action == "continue" else False,
+                wins=bp_go_stop_wins(secrets.randbelow(100))
+                if action == "continue"
+                else False,
             )
         except ValueError as error:
             await reply_bp_component(
@@ -2024,7 +2044,11 @@ async def on_guild_join(guild: discord.Guild) -> None:
 
 @bot.event
 async def on_message(message: discord.Message) -> None:
-    if message.guild is None or message.author.bot:
+    if (
+        message.guild is None
+        or message.author.bot
+        or message.webhook_id is not None
+    ):
         return
     try:
         async with pool.acquire() as conn:
@@ -2603,7 +2627,9 @@ async def bp_attendance(interaction: discord.Interaction) -> None:
                     BP_MAX_BALANCE,
                     today,
                 )
-                balance = int(bp["balance"]) + BP_ATTENDANCE_REWARD
+                balance = min(
+                    int(bp["balance"]) + BP_ATTENDANCE_REWARD, BP_MAX_BALANCE
+                )
         await send_bp_response(
             interaction,
             f"출석 완료! {fmt(BP_ATTENDANCE_REWARD)} BP를 받았습니다. 잔액: {fmt(balance)} BP",
@@ -2683,7 +2709,7 @@ async def bp_go_stop(
 ) -> None:
     async def run():
         guild_id = require_guild(interaction)
-        won = secrets.randbelow(2) == 1
+        won = bp_go_stop_wins(secrets.randbelow(100))
         result = await start_go_stop(
             guild_id,
             str(interaction.user.id),
@@ -3111,7 +3137,7 @@ async def stock_list(interaction: discord.Interaction) -> None:
             )
         embed.set_footer(
             text=(
-                f"총 {len(rows)}종목 · 상세 조회는 /stocks에서 선택"
+                f"총 {len(rows)}종목 · 상세 조회는 /market에서 선택"
                 if len(rows) <= 24
                 else f"총 {len(rows)}종목 · 목록에는 이름순 24종목 표시"
             )
@@ -3915,10 +3941,10 @@ def build_stock_list_embed(
         )
     if english:
         embed.set_footer(
-            text=f"{len(rows)} listed stocks · choose an action from /stocks"
+            text=f"{len(rows)} listed stocks · choose an action from /market"
         )
     else:
-        embed.set_footer(text=f"총 {len(rows)}종목 · 상세 조회는 /stocks에서 선택")
+        embed.set_footer(text=f"총 {len(rows)}종목 · 상세 조회는 /market에서 선택")
     return embed
 
 
@@ -4079,8 +4105,8 @@ async def start_action_command(
         "savings transfer": "transfer",
         "savings deposit": "deposit",
         "savings exchange": "exchange",
-        "stocks stock buy": "buy-stock",
-        "stocks stock sell": "sell-stock",
+        "market stock buy": "buy-stock",
+        "market stock sell": "sell-stock",
     }
     action = simple_forms.get(command.qualified_name)
     if action == "transfer":
@@ -4312,9 +4338,9 @@ class BankActionModal(discord.ui.Modal):
                 path = "savings exchange"
             else:
                 path = (
-                    "stocks stock buy"
+                    "market stock buy"
                     if self.action == "buy-stock"
-                    else "stocks stock sell"
+                    else "market stock sell"
                 )
             await invoke_menu_command(interaction, path, **values)
         except ValueError as error:
@@ -9286,9 +9312,13 @@ def organize_command_categories(tree: app_commands.CommandTree) -> None:
     ):
         move_tree_command(name, categories["admin"])
 
-    move_group_commands(
-        "loan", categories["loan"], admin_subgroups["loan"]
+    public_loans = app_commands.Group(
+        name="loan", description="대출 신청·상환·조회"
     )
+    move_group_commands(
+        "loan", public_loans, admin_subgroups["loan"]
+    )
+    categories["services"].add_command(public_loans)
     vault = tree.remove_command("vault")
     if not isinstance(vault, app_commands.Group):
         raise RuntimeError("Cannot find command group 'vault'.")
@@ -9300,15 +9330,15 @@ def organize_command_categories(tree: app_commands.CommandTree) -> None:
             raise RuntimeError(f"Cannot find {child.name!r} while organizing vault.")
         vault.remove_command(child.name)
         admin_subgroups["storage"].add_command(command)
-    categories["storage"].add_command(vault)
+    categories["services"].add_command(vault)
     move_group_commands(
         "bank-request", categories["requests"], admin_subgroups["requests"]
     )
     stock = tree.remove_command("stock")
     if not isinstance(stock, app_commands.Group):
         raise RuntimeError("Cannot find command group 'stock'.")
-    categories["stocks"].add_command(stock)
-    move_tree_command("portfolio", categories["stocks"])
+    categories["market"].add_command(stock)
+    move_tree_command("portfolio", categories["market"])
     move_group_commands(
         "market", categories["market"], admin_subgroups["market"]
     )

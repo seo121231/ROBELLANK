@@ -187,6 +187,55 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main.credit_loan_limit(100), 1_000_000)
         self.assertEqual(main.credit_loan_limit(50, 75_000), 575_000)
 
+    def test_bp_level_thresholds_follow_the_supplied_cumulative_formula(self):
+        self.assertEqual(main.bp_required_for_level(0), 0)
+        self.assertEqual(main.bp_required_for_level(1), 13)
+        self.assertEqual(main.bp_required_for_level(2), 50)
+        self.assertEqual(main.bp_required_for_level(3), 113)
+        self.assertEqual(main.bp_level_for_lifetime_earned(12), 0)
+        self.assertEqual(main.bp_level_for_lifetime_earned(13), 1)
+        self.assertEqual(main.bp_level_for_lifetime_earned(49), 1)
+        self.assertEqual(main.bp_level_for_lifetime_earned(50), 2)
+        self.assertEqual(main.bp_level_for_lifetime_earned(113), 3)
+
+    def test_bp_lottery_and_black_white_probability_edges_and_rounding(self):
+        self.assertEqual(main.lottery_payout(100, 44), (0, "0배"))
+        self.assertEqual(main.lottery_payout(100, 45), (150, "1.5배"))
+        self.assertEqual(main.lottery_payout(100, 74), (150, "1.5배"))
+        self.assertEqual(main.lottery_payout(100, 75), (200, "2배"))
+        self.assertEqual(main.lottery_payout(100, 99), (200, "2배"))
+        self.assertEqual(main.bp_payout(1, "1.5"), 2)
+        self.assertEqual(main.black_white_payout(50, "black", 0), (100, True))
+        self.assertEqual(main.black_white_payout(50, "black", 1), (0, False))
+
+    def test_go_stop_uses_49_percent_success_and_doubles_the_payout(self):
+        self.assertTrue(main.bp_go_stop_wins(0))
+        self.assertTrue(main.bp_go_stop_wins(48))
+        self.assertFalse(main.bp_go_stop_wins(49))
+        self.assertFalse(main.bp_go_stop_wins(99))
+        self.assertEqual(main.bp_payout(125, main.BP_GO_STOP_MULTIPLIER), 250)
+        with self.assertRaises(ValueError):
+            main.bp_go_stop_wins(100)
+
+    def test_active_voice_member_lookup_excludes_bots_and_unavailable_members(self):
+        human = SimpleNamespace(id=101, bot=False)
+        bot_member = SimpleNamespace(id=102, bot=True)
+        channels = {
+            101: SimpleNamespace(id=501),
+            102: SimpleNamespace(id=502),
+            103: SimpleNamespace(id=503),
+        }
+        members = {101: human, 102: bot_member}
+        guild = SimpleNamespace(
+            _voice_states={
+                user_id: SimpleNamespace(channel=channel)
+                for user_id, channel in channels.items()
+            },
+            get_member=members.get,
+        )
+
+        self.assertEqual(main.active_voice_members(guild), {"101": "501"})
+
     def test_full_loan_repayment_credit_changes_follow_due_date(self):
         now = main.datetime.now(main.UTC)
         self.assertEqual(main.completed_loan_credit_delta(None, now), 3)
@@ -464,7 +513,7 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(main.is_unscored_market_evaluation(row))
         self.assertIn("점수 미등록 · 무작위 변동", main.market_report_line(row))
 
-    def test_ten_top_level_commands_are_category_action_pickers(self):
+    def test_eight_top_level_commands_are_category_action_pickers(self):
         commands = {
             command.name: command.to_dict(main.bot.tree)
             for command in main.bot.tree.get_commands()
@@ -475,7 +524,12 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             "help",
         }
         self.assertEqual(set(commands), expected_commands)
-        self.assertEqual(len(commands), 10)
+        self.assertEqual(len(commands), 8)
+        self.assertEqual(
+            {name for name, _ in main.COMMAND_CATEGORIES},
+            {"profile", "services", "requests", "savings", "market", "admin"},
+        )
+        self.assertTrue({"loan", "storage", "stocks"}.isdisjoint(commands))
         self.assertTrue(
             all(
                 not isinstance(command, main.app_commands.Group)
@@ -497,15 +551,19 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             {name for name, _ in main.COMMAND_CATEGORIES},
         )
         self.assertIn("stock table", {
-            command.qualified_name.removeprefix("stocks ")
-            for command in main.ACTION_COMMANDS_BY_CATEGORY["stocks"]
+            command.qualified_name.removeprefix("market ")
+            for command in main.ACTION_COMMANDS_BY_CATEGORY["market"]
         })
         self.assertIn("news", {
             command.name for command in main.ACTION_COMMANDS_BY_CATEGORY["market"]
         })
         self.assertIsNone(main.bot.tree.get_command("bank"))
         self.assertIsNone(main.bot.tree.get_command("menu"))
-        self.assertIsNotNone(main.get_command_by_path("stocks stock buy"))
+        self.assertIsNotNone(main.get_command_by_path("market stock buy"))
+        self.assertIsNotNone(main.get_command_by_path("services loan request"))
+        self.assertIsNotNone(main.get_command_by_path("services vault list"))
+        self.assertIsNotNone(main.get_command_by_path("market stock list"))
+        self.assertIsNotNone(main.get_command_by_path("market portfolio"))
         self.assertIsNotNone(main.get_command_by_path("savings transfer"))
         self.assertIsNotNone(main.get_command_by_path("admin market create"))
         self.assertIsNotNone(main.get_command_by_path("market news"))
@@ -526,6 +584,11 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         required_paths = {
             "profile register",
             "profile balance",
+            "profile bp",
+            "profile attendance",
+            "profile lottery",
+            "profile black-white",
+            "profile go-stop",
             "profile history",
             "profile level-request",
             "profile level-request-status",
@@ -533,20 +596,21 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             "savings transfer",
             "savings exchange",
             "savings deposit",
-            "loan request",
-            "loan repay",
+            "savings convert-bp",
+            "services loan request",
+            "services loan repay",
             "admin loan approve",
-            "storage vault list",
-            "storage vault history",
+            "services vault list",
+            "services vault history",
             "admin storage add",
             "requests submit",
             "admin requests update",
-            "stocks stock list",
-            "stocks stock quote",
-            "stocks stock buy",
-            "stocks stock sell",
-            "stocks stock cancel",
-            "stocks portfolio",
+            "market stock list",
+            "market stock quote",
+            "market stock buy",
+            "market stock sell",
+            "market stock cancel",
+            "market portfolio",
             "admin market create",
             "admin market evaluate",
             "admin market publish",
@@ -606,16 +670,16 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
     def test_direct_slash_commands_resolve_without_menu_shortcuts(self):
         paths = [
             "profile balance",
-            "stocks stock list",
-            "stocks portfolio",
+            "market stock list",
+            "market portfolio",
         ]
         paths.extend(
             [
                 "savings transfer",
                 "savings deposit",
                 "savings exchange",
-                "stocks stock buy",
-                "stocks stock sell",
+                "market stock buy",
+                "market stock sell",
             ]
         )
         for path in paths:
@@ -810,7 +874,7 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(
             any(
-                entry.startswith("`/storage` → `vault history` — ")
+                entry.startswith("`/services` → `vault history` — ")
                 and "보관 기록" in entry
                 for entry in entries
             )
@@ -841,7 +905,7 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             user=SimpleNamespace(id=123456),
             guild_id=987654321,
         )
-        command = main.get_command_by_path("storage vault history")
+        command = main.get_command_by_path("services vault history")
 
         with (
             patch.object(main, "pool", pool, create=True),
@@ -1609,7 +1673,9 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             all(command.qualified_name.startswith("admin ") for command in admin_only)
         )
         self.assertFalse(main.ACTION_COMMANDS_BY_PATH["market news"].checks)
-        self.assertFalse(main.ACTION_COMMANDS_BY_PATH["loan request"].checks)
+        self.assertFalse(
+            main.ACTION_COMMANDS_BY_PATH["services loan request"].checks
+        )
 
     def test_currency_removal_and_relisting_confirmations_are_translated(self):
         currency_message = (
