@@ -43,6 +43,10 @@ BP_MAX_BALANCE = 10**24 - 1
 MESSAGE_CHUNK_LIMIT = 1800
 CATEGORY_PAGE_SIZE = 25
 HELP_PAGE_SIZE = 12
+GUILD_LEADER_ROLE_ID = "1524378401132118066"
+GUILD_LEADER_PLATINUM_MIN_MEMBERS = 25
+CREDIT_LOAN_PER_SCORE_POINT = 2_500
+PLATINUM_CREDIT_LOAN_BONUS = 25_000
 COMMAND_CATEGORIES = (
     ("profile", "Accounts, balances, tier, history, and settings"),
     ("services", "Loans and bank storage"),
@@ -562,6 +566,8 @@ def tier_for(member: discord.abc.User | discord.Member) -> str:
         tier = role_tier(role)
         if tier is not None:
             matched_tiers.append(tier)
+    if guild_leader_starts_at_platinum(member):
+        matched_tiers.append("platinum")
     return max(matched_tiers, key=TIER_ORDER.__getitem__, default="bronze")
 
 
@@ -630,8 +636,10 @@ def role_tier(role: discord.Role | object) -> str | None:
     )
 
 
-def credit_loan_limit(credit_score: int, platinum_bonus: int = 0) -> int:
-    return credit_score * 10_000 + platinum_bonus
+def credit_loan_limit(
+    credit_score: int, platinum_bonus: int = PLATINUM_CREDIT_LOAN_BONUS
+) -> int:
+    return credit_score * CREDIT_LOAN_PER_SCORE_POINT + platinum_bonus
 
 
 def completed_loan_credit_delta(
@@ -651,7 +659,11 @@ def validate_market_opinion_score(
         )
 
 
-def eligible_tier(progress: dict[str, object]) -> str:
+def eligible_tier(
+    progress: dict[str, object], *, guild_leader_start: bool = False
+) -> str:
+    if guild_leader_start:
+        return "platinum"
     if not progress.get("account_id"):
         return "bronze"
     character = int(progress.get("character_level", 0) or 0)
@@ -1057,6 +1069,15 @@ async def ensure_bp_schema() -> None:
         "ALTER TABLE bank_stock_evaluations ADD COLUMN IF NOT EXISTS eligible_guild_count integer NOT NULL DEFAULT 0",
         "ALTER TABLE bank_stock_evaluations ADD COLUMN IF NOT EXISTS consensus_guild_count integer NOT NULL DEFAULT 0",
         "ALTER TABLE bank_loans ADD COLUMN IF NOT EXISTS credit_overdue_penalty_applied boolean NOT NULL DEFAULT false",
+        f"ALTER TABLE bank_tier_settings ALTER COLUMN platinum_loan_bonus SET DEFAULT {PLATINUM_CREDIT_LOAN_BONUS}",
+        f"""UPDATE bank_tier_settings AS settings
+               SET platinum_loan_bonus={PLATINUM_CREDIT_LOAN_BONUS}
+             WHERE settings.platinum_loan_bonus=0
+               AND NOT EXISTS (
+                 SELECT 1 FROM bank_tier_setting_history history
+                  WHERE history.guild_id=settings.guild_id
+                    AND history.setting_key='platinum_loan_bonus'
+               )""",
         "ALTER TABLE bank_tier_settings ALTER COLUMN vip_deposit_rate_bonus SET DEFAULT 0.05",
     )
     async with pool.acquire() as conn:
@@ -1758,6 +1779,8 @@ def is_ally_guild_master(member: discord.Member) -> bool:
     if member.id == getattr(member.guild, "owner_id", None):
         return True
     for role in member.roles:
+        if str(getattr(role, "id", "")) == GUILD_LEADER_ROLE_ID:
+            return True
         role_name = str(getattr(role, "name", ""))
         tags = re.findall(r"\[([^\[\]]+)\]", role_name)
         if tags:
@@ -2014,6 +2037,21 @@ def human_member_count(guild: discord.Guild) -> int:
     # Guild counts include the bank bot. Without the privileged members intent,
     # Discord does not expose every other bot account for an exact subtraction.
     return max(0, member_count - 1)
+
+
+def guild_leader_starts_at_platinum(member: discord.abc.User | discord.Member) -> bool:
+    guild = getattr(member, "guild", None)
+    if guild is None:
+        return False
+    member_id = getattr(member, "id", None)
+    is_guild_leader = member_id == getattr(guild, "owner_id", None) or any(
+        str(getattr(role, "id", "")) == GUILD_LEADER_ROLE_ID
+        for role in getattr(member, "roles", [])
+    )
+    return (
+        is_guild_leader
+        and human_member_count(guild) >= GUILD_LEADER_PLATINUM_MIN_MEMBERS
+    )
 
 
 @bot.event
@@ -2765,6 +2803,7 @@ async def tier(interaction: discord.Interaction) -> None:
     async def run():
         guild_id = require_guild(interaction)
         tier_key = tier_for(interaction.user)
+        leader_start = guild_leader_starts_at_platinum(interaction.user)
         progress = await load_member_tier_progress(
             guild_id, str(interaction.user.id)
         )
@@ -2831,7 +2870,12 @@ async def tier(interaction: discord.Interaction) -> None:
             f"완료 거래 {fmt(progress['bank_transactions'])}/10 · "
             f"벨 예금 {fmt(progress['bell_savings'])}/200,000\n"
         )
-        eligible = eligible_tier(progress)
+        eligible = eligible_tier(progress, guild_leader_start=leader_start)
+        leader_note = (
+            "\n길드장 인원 조건으로 은행 내 플래티넘 혜택이 적용 중입니다. Discord 역할은 봇이 변경하지 않습니다."
+            if leader_start
+            else ""
+        )
         await send_private(
             interaction,
             f"등급: **{TIER_NAME[tier_key]}** · 신용점수 {acct['credit_score']}/100\n"
@@ -2843,7 +2887,7 @@ async def tier(interaction: discord.Interaction) -> None:
             f"아이템 보관함 {fmt(stored)}/{fmt(storage_limit)}개 · "
             f"신규 대출 기본 기간 {fmt(settings['loan_term_days'])}일"
             f" · 연장 {fmt(settings['loan_extension_days'])}일/{fmt(settings['loan_extension_limit'])}회"
-            f"{vip_bonus}\n"
+            f"{vip_bonus}{leader_note}\n"
             "캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨도 관리자가 입력합니다. 등급 역할은 조건 충족과 별도로 운영진이 직접 부여합니다.",
         )
 

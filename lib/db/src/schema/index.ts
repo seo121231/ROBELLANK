@@ -268,7 +268,7 @@ export const tierSettings = pgTable("bank_tier_settings", {
     scale: 0,
   })
     .notNull()
-    .default("0"),
+    .default("25000"),
   vipDepositRateBonus: numeric("vip_deposit_rate_bonus", {
     precision: 8,
     scale: 4,

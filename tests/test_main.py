@@ -182,10 +182,49 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(main.tier_at_least("gold", "platinum"))
         self.assertFalse(main.tier_at_least("unknown", "silver"))
 
-    def test_credit_loan_limit_uses_ten_thousand_bell_per_point(self):
-        self.assertEqual(main.credit_loan_limit(50), 500_000)
-        self.assertEqual(main.credit_loan_limit(100), 1_000_000)
-        self.assertEqual(main.credit_loan_limit(50, 75_000), 575_000)
+    def test_credit_loan_limit_uses_twenty_five_hundred_bell_per_point(self):
+        self.assertEqual(main.credit_loan_limit(50, 0), 125_000)
+        self.assertEqual(main.credit_loan_limit(100, 0), 250_000)
+        self.assertEqual(main.credit_loan_limit(50), 150_000)
+        self.assertEqual(main.credit_loan_limit(50, 25_000), 150_000)
+
+    def test_guild_leaders_start_at_platinum_with_twenty_five_human_members(self):
+        guild = SimpleNamespace(
+            owner_id=900001,
+            member_count=26,
+            members=[],
+        )
+        member = SimpleNamespace(
+            id=900002,
+            guild=guild,
+            roles=[SimpleNamespace(id=int(main.GUILD_LEADER_ROLE_ID), name="길드장")],
+        )
+
+        self.assertTrue(main.guild_leader_starts_at_platinum(member))
+        self.assertEqual(main.tier_for(member), "platinum")
+        self.assertTrue(
+            main.is_ally_guild_master(member),
+        )
+        self.assertEqual(
+            main.eligible_tier({}, guild_leader_start=True),
+            "platinum",
+        )
+
+        guild.member_count = 25
+        self.assertFalse(main.guild_leader_starts_at_platinum(member))
+        self.assertEqual(main.tier_for(member), "bronze")
+
+    def test_human_member_count_excludes_all_cached_bots(self):
+        guild = SimpleNamespace(
+            member_count=27,
+            members=[
+                *[SimpleNamespace(bot=False) for _ in range(25)],
+                SimpleNamespace(bot=True),
+                SimpleNamespace(bot=True),
+            ],
+        )
+
+        self.assertEqual(main.human_member_count(guild), 25)
 
     def test_bp_level_thresholds_follow_the_supplied_cumulative_formula(self):
         self.assertEqual(main.bp_required_for_level(0), 0)
