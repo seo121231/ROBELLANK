@@ -230,12 +230,26 @@ PENDING_ACTIONS: dict[str, dict[str, object]] = {}
 
 
 def require_discord_token() -> str:
-    for variable_name in ("DISCORD_TOKEN", "DISCORD_BOT_TOKEN"):
+    token_variable_names = ("DISCORD_TOKEN", "DISCORD_BOT_TOKEN")
+    for variable_name in token_variable_names:
         token = (os.getenv(variable_name) or "").strip()
         if token:
             logger.info("Loaded Discord bot token from %s", variable_name)
             return token
-    raise RuntimeError("DISCORD_TOKEN or DISCORD_BOT_TOKEN is missing.")
+
+    configured_names = [
+        name for name in token_variable_names if name in os.environ
+    ]
+    if configured_names:
+        raise RuntimeError(
+            f"{', '.join(configured_names)} is set but empty or whitespace. "
+            "Put only the Discord token in its value field, then restart the service."
+        )
+    raise RuntimeError(
+        "Discord bot token was not provided to this process. Set a non-empty "
+        "DISCORD_TOKEN or DISCORD_BOT_TOKEN in this service's environment variables, "
+        "then redeploy or restart it."
+    )
 
 
 def configured_discord_guild_id() -> int | None:
