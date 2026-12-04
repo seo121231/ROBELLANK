@@ -197,19 +197,9 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(main.tier_for(member), "bronze")
         self.assertTrue(main.is_ally_guild_master(member))
-        self.assertEqual(main.eligible_tier({}), "bronze")
         self.assertFalse(main.intents.members)
 
-    def test_tier_overview_embed_shows_all_benefits_and_current_progress(self):
-        progress = {
-            "account_id": 123,
-            "character_level": 80,
-            "leaderboard_level": 50,
-            "credit_score": 55,
-            "bell_savings": 50_000,
-            "bank_transactions": 2,
-            "used_commands": set(main.BASIC_TIER_USAGE_KEYS),
-        }
+    def test_tier_overview_embed_matches_the_requested_summary_layout(self):
         settings = {
             "platinum_loan_bonus": 25_000,
             "vip_deposit_rate_bonus": 0.05,
@@ -217,13 +207,11 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
 
         embed = main.build_tier_overview_embed(
             tier_key="gold",
-            eligible="gold",
             credit_score=55,
             credit_limit=137_500,
             loan_used=25_000,
             stored=6,
             storage_limit=20,
-            progress=progress,
             settings=settings,
             language="ko",
         )
@@ -231,9 +219,11 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         field_text = "\n".join(
             f"{field.name}\n{field.value}" for field in embed.fields
         )
-        self.assertEqual(len(embed.fields), 9)
-        self.assertIn("현재 등급 **골드**", embed.description)
-        self.assertIn("잔여 112,500벨", field_text)
+        self.assertEqual(len(embed.fields), 7)
+        self.assertIn("**등급:** 골드", embed.description)
+        self.assertIn("**신용 점수:** 55점", embed.description)
+        self.assertIn("**가능한 신용 대출:** 112,500벨", embed.description)
+        self.assertIn("**보관함:** 6/20개", embed.description)
         self.assertIn("캐릭터 Lv.150+", field_text)
         self.assertIn("신용대출 한도 25,000벨 추가", field_text)
         self.assertIn("VIP 라운지", field_text)
@@ -241,17 +231,15 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
 
         english = main.build_tier_overview_embed(
             tier_key="gold",
-            eligible="gold",
             credit_score=55,
             credit_limit=137_500,
             loan_used=25_000,
             stored=6,
             storage_limit=20,
-            progress=progress,
             settings=settings,
             language="en",
         )
-        self.assertIn("Your role tier: **Gold**", english.description)
+        self.assertIn("**Tier:** Gold", english.description)
         self.assertTrue(
             any(
                 field.name == "Platinum"
@@ -739,6 +727,22 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
                 for option in action_select.options
             )
         )
+        buttons = [
+            item
+            for item in view.children
+            if isinstance(item, main.discord.ui.Button)
+        ]
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(buttons[0].label, "실행")
+
+        english_view = main.CategoryActionView(123456, "en", "profile")
+        english_buttons = [
+            item
+            for item in english_view.children
+            if isinstance(item, main.discord.ui.Button)
+        ]
+        self.assertEqual(len(english_buttons), 1)
+        self.assertEqual(english_buttons[0].label, "Run")
 
     def test_direct_slash_commands_resolve_without_menu_shortcuts(self):
         paths = [

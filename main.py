@@ -676,65 +676,6 @@ def validate_market_opinion_score(
         )
 
 
-def eligible_tier(progress: dict[str, object]) -> str:
-    if not progress.get("account_id"):
-        return "bronze"
-    character = int(progress.get("character_level", 0) or 0)
-    leaderboard = int(progress.get("leaderboard_level", 0) or 0)
-    credit_score = int(progress.get("credit_score", 0) or 0)
-    savings = int(progress.get("bell_savings", 0) or 0)
-    transactions = int(progress.get("bank_transactions", 0) or 0)
-    used_commands = set(progress.get("used_commands", ()) or ())
-
-    tier = "bronze"
-    if (
-        character >= TIER_REQUIREMENTS["silver"]["character_level"]
-        and leaderboard >= TIER_REQUIREMENTS["silver"]["leaderboard_level"]
-        and credit_score >= TIER_REQUIREMENTS["silver"]["credit_score"]
-    ):
-        tier = "silver"
-    else:
-        return tier
-
-    if (
-        character >= TIER_REQUIREMENTS["gold"]["character_level"]
-        and leaderboard >= TIER_REQUIREMENTS["gold"]["leaderboard_level"]
-        and credit_score >= TIER_REQUIREMENTS["gold"]["credit_score"]
-        and set(BASIC_TIER_USAGE_KEYS).issubset(used_commands)
-    ):
-        tier = "gold"
-    else:
-        return tier
-
-    if (
-        character >= TIER_REQUIREMENTS["platinum"]["character_level"]
-        and leaderboard >= TIER_REQUIREMENTS["platinum"]["leaderboard_level"]
-        and credit_score >= TIER_REQUIREMENTS["platinum"]["credit_score"]
-        and savings >= TIER_REQUIREMENTS["platinum"]["bell_savings"]
-        and transactions >= TIER_REQUIREMENTS["platinum"]["bank_transactions"]
-    ):
-        tier = "platinum"
-    else:
-        return tier
-
-    if (
-        character >= TIER_REQUIREMENTS["ace"]["character_level"]
-        and leaderboard >= TIER_REQUIREMENTS["ace"]["leaderboard_level"]
-        and credit_score >= TIER_REQUIREMENTS["ace"]["credit_score"]
-    ):
-        tier = "ace"
-    else:
-        return tier
-
-    if (
-        character >= TIER_REQUIREMENTS["vip"]["character_level"]
-        and leaderboard >= TIER_REQUIREMENTS["vip"]["leaderboard_level"]
-        and credit_score >= TIER_REQUIREMENTS["vip"]["credit_score"]
-    ):
-        tier = "vip"
-    return tier
-
-
 def loan_rate_for_tier(base_rate: object, tier: str) -> Decimal:
     rate = Decimal(str(base_rate or 0))
     if tier_at_least(tier, "ace"):
@@ -2871,23 +2812,14 @@ def tier_benefit_text(
     return benefits[tier_key]
 
 
-def tier_progress_bar(value: int, target: int, width: int = 8) -> str:
-    if target <= 0:
-        return "▰" * width
-    filled = min(width, max(0, round(width * value / target)))
-    return "▰" * filled + "▱" * (width - filled)
-
-
 def build_tier_overview_embed(
     *,
     tier_key: str,
-    eligible: str,
     credit_score: int,
     credit_limit: int,
     loan_used: int,
     stored: int,
     storage_limit: int,
-    progress: dict[str, object],
     settings: dict[str, object],
     language: str,
 ) -> discord.Embed:
@@ -2895,148 +2827,50 @@ def build_tier_overview_embed(
     english = language == "en"
     ordered_tiers = sorted(TIER_ORDER, key=TIER_ORDER.__getitem__)
     tier_name = tier_display_name(tier_key, language)
-    eligible_name = tier_display_name(eligible, language)
     title = "ROBELLANK · BANK TIER" if english else "ROBELLANK · 은행 등급"
-    description = (
-        f"Your role tier: **{tier_name}** · Credit score **{credit_score}/100**\n"
-        f"Requirements met: **{eligible_name}** · Staff assign all tier roles."
+    current_benefit = tier_benefit_text(tier_key, settings, language)
+    if tier_at_least(tier_key, "gold"):
+        available_credit = (
+            f"{fmt(max(0, credit_limit - loan_used))} B"
+            if english
+            else f"{fmt(max(0, credit_limit - loan_used))}벨"
+        )
+    else:
+        available_credit = (
+            "Available from Gold tier" if english else "골드 등급부터 신청 가능"
+        )
+    storage_text = (
+        f"{fmt(stored)}/{fmt(storage_limit)} items"
         if english
-        else f"현재 등급 **{tier_name}** · 신용점수 **{credit_score}/100**\n"
-        f"조건 충족 등급 **{eligible_name}** · 등급 역할은 운영진이 부여합니다."
+        else f"{fmt(stored)}/{fmt(storage_limit)}개"
+    )
+    description = (
+        f"**Tier:** {tier_name}\n"
+        f"**Tier benefits:** {current_benefit}\n"
+        f"**Credit score:** {credit_score} points\n"
+        f"**Available credit loan:** {available_credit}\n"
+        f"**Storage:** {storage_text}"
+        if english
+        else f"**등급:** {tier_name}\n"
+        f"**등급 혜택:** {current_benefit}\n"
+        f"**신용 점수:** {credit_score}점\n"
+        f"**가능한 신용 대출:** {available_credit}\n"
+        f"**보관함:** {storage_text}"
     )
     embed = discord.Embed(
         title=title,
         description=description,
         color=TIER_COLORS[tier_key],
     )
-    embed.set_author(
-        name="MEMBER BENEFITS" if english else "MEMBER BENEFITS · 등급 안내"
-    )
     embed.add_field(
-        name="Credit loan" if english else "신용대출",
+        name="Tier requirements & benefits" if english else "티어 조건 / 혜택",
         value=(
-            f"Limit **{fmt(credit_limit)} B** · Used {fmt(loan_used)} B · "
-            f"Available {fmt(max(0, credit_limit - loan_used))} B"
-            if english and tier_at_least(tier_key, "gold")
-            else "Available from Gold tier"
+            "Requirements and benefits for each role tier."
             if english
-            else f"한도 **{fmt(credit_limit)}벨** · 사용 {fmt(loan_used)}벨 · "
-            f"잔여 {fmt(max(0, credit_limit - loan_used))}벨"
-            if tier_at_least(tier_key, "gold")
-            else "골드 등급부터 신청할 수 있습니다"
+            else "각 등급의 획득 조건과 혜택을 확인하세요."
         ),
-        inline=True,
-    )
-    embed.add_field(
-        name="Bank storage" if english else "은행 보관함",
-        value=(
-            f"{fmt(stored)} / {fmt(storage_limit)} items"
-            if english and storage_limit > 0
-            else f"{fmt(stored)} items · not configured"
-            if english
-            else f"{fmt(stored)} / {fmt(storage_limit)}개"
-            if storage_limit > 0
-            else f"{fmt(stored)}개 · 한도 미설정"
-        ),
-        inline=True,
-    )
-    used_commands = len(
-        set(progress.get("used_commands", ()) or ()).intersection(
-            BASIC_TIER_USAGE_KEYS
-        )
-    )
-    progress_lines = [
-        (
-            f"Character {fmt(progress['character_level'])} · "
-            f"Leaderboard {fmt(progress['leaderboard_level'])} · "
-            f"Credit {credit_score}"
-            if english
-            else f"캐릭터 {fmt(progress['character_level'])} · "
-            f"리더보드 {fmt(progress['leaderboard_level'])} · 신용 {credit_score}"
-        ),
-        (
-            f"Basic commands {used_commands}/5 · Transactions "
-            f"{fmt(progress['bank_transactions'])}/10 · Savings "
-            f"{fmt(progress['bell_savings'])}/200,000 B"
-            if english
-            else f"기본 명령 {used_commands}/5 · 완료 거래 "
-            f"{fmt(progress['bank_transactions'])}/10 · 벨 예금 "
-            f"{fmt(progress['bell_savings'])}/200,000"
-        ),
-    ]
-    next_tier = next(
-        (
-            key
-            for key in ordered_tiers
-            if TIER_ORDER[key] == TIER_ORDER[eligible] + 1
-        ),
-        None,
-    )
-    if next_tier:
-        requirements = TIER_REQUIREMENTS[next_tier]
-        bar_lines = [
-            f"Character {tier_progress_bar(int(progress['character_level']), requirements['character_level'])} "
-            f"{fmt(progress['character_level'])}/{fmt(requirements['character_level'])}"
-            if english
-            else f"캐릭터 {tier_progress_bar(int(progress['character_level']), requirements['character_level'])} "
-            f"{fmt(progress['character_level'])}/{fmt(requirements['character_level'])}",
-            f"Leaderboard {tier_progress_bar(int(progress['leaderboard_level']), requirements['leaderboard_level'])} "
-            f"{fmt(progress['leaderboard_level'])}/{fmt(requirements['leaderboard_level'])}"
-            if english
-            else f"리더보드 {tier_progress_bar(int(progress['leaderboard_level']), requirements['leaderboard_level'])} "
-            f"{fmt(progress['leaderboard_level'])}/{fmt(requirements['leaderboard_level'])}",
-            f"Credit {tier_progress_bar(credit_score, requirements['credit_score'])} "
-            f"{credit_score}/{fmt(requirements['credit_score'])}"
-            if english
-            else f"신용 {tier_progress_bar(credit_score, requirements['credit_score'])} "
-            f"{credit_score}/{fmt(requirements['credit_score'])}",
-        ]
-        if next_tier == "gold":
-            bar_lines.append(
-                (
-                    f"Basic bank commands {used_commands}/5"
-                    if english
-                    else f"기본 은행 명령 {used_commands}/5"
-                )
-            )
-        elif next_tier == "platinum":
-            bar_lines.extend(
-                [
-                    (
-                        f"Bell savings {fmt(progress['bell_savings'])}/"
-                        f"{fmt(requirements['bell_savings'])}"
-                        if english
-                        else f"벨 예금 {fmt(progress['bell_savings'])}/"
-                        f"{fmt(requirements['bell_savings'])}"
-                    ),
-                    (
-                        f"Transactions {fmt(progress['bank_transactions'])}/"
-                        f"{fmt(requirements['bank_transactions'])}"
-                        if english
-                        else f"완료 거래 {fmt(progress['bank_transactions'])}/"
-                        f"{fmt(requirements['bank_transactions'])}"
-                    ),
-                ]
-            )
-        progress_lines.append(
-            (
-                f"Next: {tier_display_name(next_tier, language)}\n" + "\n".join(bar_lines)
-                if english
-                else f"다음 등급: {tier_display_name(next_tier, language)}\n" + "\n".join(bar_lines)
-            )
-        )
-    else:
-        progress_lines.append(
-            "All qualification levels reached."
-            if english
-            else "최고 등급의 자격 조건을 충족했습니다."
-        )
-    embed.add_field(
-        name="Progress" if english else "은행 이용 및 승급 진행",
-        value="\n".join(progress_lines),
         inline=False,
     )
-
     current_suffix = " · CURRENT" if english else " · 현재 등급"
     for key in ordered_tiers:
         display_name = tier_display_name(key, language)
@@ -3069,9 +2903,6 @@ async def tier(interaction: discord.Interaction) -> None:
         guild_id = require_guild(interaction)
         language = await get_user_language(interaction.user.id)
         tier_key = tier_for(interaction.user)
-        progress = await load_member_tier_progress(
-            guild_id, str(interaction.user.id)
-        )
         async with pool.acquire() as conn:
             acct = await account(
                 conn, guild_id, str(interaction.user.id), allow_frozen=True
@@ -3114,13 +2945,11 @@ async def tier(interaction: discord.Interaction) -> None:
             )
         embed = build_tier_overview_embed(
             tier_key=tier_key,
-            eligible=eligible_tier(progress),
             credit_score=int(acct["credit_score"]),
             credit_limit=int(credit_limit),
             loan_used=int(exposure),
             stored=int(stored),
             storage_limit=int(storage_limit),
-            progress=progress,
             settings=dict(settings),
             language=language,
         )
@@ -4735,7 +4564,7 @@ class CategoryActionView(discord.ui.View):
             self.add_item(next_button)
 
         run_button = discord.ui.Button(
-            label="Run selected action" if language == "en" else "선택한 기능 실행",
+            label="Run" if language == "en" else "실행",
             style=discord.ButtonStyle.primary,
             custom_id=f"robellank-action-run:{category}",
             row=2,
@@ -4754,30 +4583,6 @@ class CategoryActionView(discord.ui.View):
 
         run_button.callback = run_selected
         self.add_item(run_button)
-
-        back_button = discord.ui.Button(
-            label="Reset actions" if language == "en" else "다른 기능 선택",
-            style=discord.ButtonStyle.secondary,
-            custom_id=f"robellank-action-back:{category}",
-            row=2,
-        )
-
-        async def go_back(interaction: discord.Interaction) -> None:
-            current_language = await get_user_language(interaction.user.id)
-            await interaction.response.edit_message(
-                embed=localize_embed(
-                    build_category_page_embed(
-                        self.category, current_language, 0
-                    ),
-                    current_language,
-                ),
-                view=CategoryActionView(
-                    self.owner_id, current_language, self.category, 0
-                ),
-            )
-
-        back_button.callback = go_back
-        self.add_item(back_button)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
