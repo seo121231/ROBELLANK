@@ -12,6 +12,7 @@ Discord 서버에서 가상 통화·계좌와 길드 가상주식 시장을 운�
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
 - Required env: `DATABASE_URL` and `DISCORD_TOKEN` or `DISCORD_BOT_TOKEN`
 - Optional env: `DISCORD_GUILD_ID` — remove any legacy server-specific command copies from this server; slash commands are synced globally to avoid duplicates
+- DisHost: choose Python 3.11+, set `main.py` as the startup file, and upload `main.py`, `localization.py`, and `requirements.txt`. Set the Discord token and PostgreSQL `DATABASE_URL` in the host's environment settings.
 
 ## Stack
 

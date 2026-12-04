@@ -18,10 +18,12 @@ import asyncpg
 import discord
 from discord import app_commands
 from discord.ext import tasks
+from dotenv import load_dotenv
 
 from localization import SUPPORTED_LANGUAGES, translate_known_text, translate_message
 
 
+load_dotenv()
 DATABASE_URL = os.environ.get("DATABASE_URL")
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))

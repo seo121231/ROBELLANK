@@ -2,8 +2,9 @@
 name = "repl-nix-workspace"
 version = "0.1.0"
 description = "ROBELLANK Discord bank and guild stock bot"
-requires-python = ">=3.13"
+requires-python = ">=3.11"
 dependencies = [
     "asyncpg>=0.32.0",
     "discord-py>=2.7.1",
+    "python-dotenv>=1.2.4",
 ]
