@@ -192,7 +192,10 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         guild = SimpleNamespace(
             owner_id=900001,
             member_count=26,
-            members=[],
+            members=[
+                *[SimpleNamespace(bot=False) for _ in range(25)],
+                SimpleNamespace(bot=True),
+            ],
         )
         member = SimpleNamespace(
             id=900002,
@@ -211,6 +214,10 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         )
 
         guild.member_count = 25
+        guild.members = [
+            *[SimpleNamespace(bot=False) for _ in range(24)],
+            SimpleNamespace(bot=True),
+        ]
         self.assertFalse(main.guild_leader_starts_at_platinum(member))
         self.assertEqual(main.tier_for(member), "bronze")
 
@@ -225,6 +232,38 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(main.human_member_count(guild), 25)
+
+    def test_human_member_count_waits_for_a_complete_member_cache(self):
+        guild = SimpleNamespace(
+            member_count=26,
+            members=[SimpleNamespace(bot=False) for _ in range(25)],
+        )
+
+        self.assertEqual(main.human_member_count(guild), 0)
+        self.assertTrue(main.intents.members)
+
+    def test_guild_leader_tier_summary_translates_to_english(self):
+        summary = (
+            "등급: **플래티넘** · 신용점수 50/100\n"
+            "조건 충족 등급: 플래티넘 (역할은 운영진이 직접 지정)\n"
+            "혜택: 골드 혜택 + 신용대출 25,000벨 추가 한도 · "
+            "은행 의뢰(구매 수수료 30%)\n"
+            "관리자 확인 레벨: 캐릭터 0 · 리더보드 0\n"
+            "은행 이용: 기본 명령 0/5 · 완료 거래 0/10 · 벨 예금 0/200,000\n"
+            "신용대출 한도 150,000벨 · 사용 0벨 · 남은 한도 150,000벨\n"
+            "아이템 보관함 0/0개 · 신규 대출 기본 기간 0일 · 연장 0일/0회\n"
+            "길드장 인원 조건으로 은행 내 플래티넘 혜택이 적용 중입니다. "
+            "Discord 역할은 봇이 변경하지 않습니다.\n"
+            "캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, "
+            "리더보드 레벨도 관리자가 입력합니다. "
+            "등급 역할은 조건 충족과 별도로 운영진이 직접 부여합니다."
+        )
+
+        translated = translate_message(summary, "en")
+
+        self.assertIn("25,000 Bell credit-limit bonus", translated)
+        self.assertIn("Guild leader member count qualifies you", translated)
+        self.assertNotIn("English translation unavailable", translated)
 
     def test_bp_level_thresholds_follow_the_supplied_cumulative_formula(self):
         self.assertEqual(main.bp_required_for_level(0), 0)

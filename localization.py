@@ -466,7 +466,7 @@ PATTERNS = [
     ),
     (
         re.compile(
-            r"^등급: \*\*(?P<tier>.+?)\*\* · 신용점수 (?P<score>\d+)/100\n조건 충족 등급: (?P<eligible>.+?) \(역할은 운영진이 직접 지정\)\n혜택: (?P<benefits>.+)\n관리자 확인 레벨: 캐릭터 (?P<character_level>[\d,]+) · 리더보드 (?P<leaderboard_level>[\d,]+)\n은행 이용: 기본 명령 (?P<commands>\d+)/5 · 완료 거래 (?P<transactions>[\d,]+)/10 · 벨 예금 (?P<savings>[\d,]+)/200,000\n신용대출 한도 (?P<limit>[\d,]+)벨 · 사용 (?P<used>[\d,]+)벨 · 남은 한도 (?P<available>[\d,]+)벨\n아이템 보관함 (?P<stored>[\d,]+)/(?P<capacity>[\d,]+)개 · 신규 대출 기본 기간 (?P<term>[\d,]+)일 · 연장 (?P<extension_days>[\d,]+)일/(?P<extension_count>[\d,]+)회(?P<vip>\nVIP 예금 추가 이율: \+(?P<vip_rate>.+)%p)?\n캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨도 관리자가 입력합니다\. 등급 역할은 조건 충족과 별도로 운영진이 직접 부여합니다\.$",
+            r"^등급: \*\*(?P<tier>.+?)\*\* · 신용점수 (?P<score>\d+)/100\n조건 충족 등급: (?P<eligible>.+?) \(역할은 운영진이 직접 지정\)\n혜택: (?P<benefits>.+)\n관리자 확인 레벨: 캐릭터 (?P<character_level>[\d,]+) · 리더보드 (?P<leaderboard_level>[\d,]+)\n은행 이용: 기본 명령 (?P<commands>\d+)/5 · 완료 거래 (?P<transactions>[\d,]+)/10 · 벨 예금 (?P<savings>[\d,]+)/200,000\n신용대출 한도 (?P<limit>[\d,]+)벨 · 사용 (?P<used>[\d,]+)벨 · 남은 한도 (?P<available>[\d,]+)벨\n아이템 보관함 (?P<stored>[\d,]+)/(?P<capacity>[\d,]+)개 · 신규 대출 기본 기간 (?P<term>[\d,]+)일 · 연장 (?P<extension_days>[\d,]+)일/(?P<extension_count>[\d,]+)회(?P<vip>\nVIP 예금 추가 이율: \+(?P<vip_rate>.+)%p)?(?P<leader>\n길드장 인원 조건으로 은행 내 플래티넘 혜택이 적용 중입니다\. Discord 역할은 봇이 변경하지 않습니다\.)?\n캐릭터 레벨은 유저 신청 후 관리자가 확인해 지정하고, 리더보드 레벨도 관리자가 입력합니다\. 등급 역할은 조건 충족과 별도로 운영진이 직접 부여합니다\.$",
             re.S,
         ),
         lambda m: _translate_tier(m),
@@ -951,8 +951,8 @@ def _translate_tier(match: re.Match) -> str:
     benefit_text = {
         "입금·출금 가능 · 대출 신청 불가": "Deposits and withdrawals · no loan applications",
         "브론즈 혜택 + 아이템·재료 담보 대출": "Bronze benefits + item/material collateral loans",
-        "실버 혜택 + 신용점수 기반 신용 대출 · 대출 기간 연장": "Silver benefits + credit-score-based loans · extended loan terms",
-        "골드 혜택 + 은행 의뢰(구매 수수료 30%) · 신용 대출 한도 증가": "Gold benefits + bank item requests (30% purchase fee) · higher credit limit",
+        "실버 혜택 + 신용점수 1점당 2,500벨 신용 대출 · 대출 기간 연장": "Silver benefits + credit loans up to 2,500 Bells per credit point · extended loan terms",
+        "골드 혜택 + 신용대출 25,000벨 추가 한도 · 은행 의뢰(구매 수수료 30%)": "Gold benefits + 25,000 Bell credit-limit bonus · bank item requests (30% purchase fee)",
         "플래티넘 혜택 + 대출 이자 0.5%p 인하 · 의뢰 수수료 5%p 감소": "Platinum benefits + 0.5 percentage-point lower loan interest · 5-point lower request fee",
         "에이스 혜택 + 예금 이자 0.05%p 추가(기본 0.2%) · VIP 라운지": "Ace benefits + 0.05 percentage-point deposit bonus (0.2% base) · VIP lounge",
     }.get(match["benefits"], match["benefits"])
@@ -969,6 +969,11 @@ def _translate_tier(match: re.Match) -> str:
     )
     if match["vip_rate"]:
         output += f"\nVIP additional deposit rate: +{match['vip_rate']} percentage points"
+    if match["leader"]:
+        output += (
+            "\nGuild leader member count qualifies you for Platinum bank benefits. "
+            "The bot does not change Discord roles."
+        )
     return output + "\nUsers request character levels for administrator verification and assignment; administrators also enter leaderboard levels. Tier roles are assigned manually by server staff regardless of eligibility."
 
 

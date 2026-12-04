@@ -2022,6 +2022,7 @@ async def safe_command(interaction: discord.Interaction, action) -> None:
 
 intents = discord.Intents.none()
 intents.guilds = True
+intents.members = True
 intents.guild_messages = True
 intents.voice_states = True
 bot = BankBot()
@@ -2034,9 +2035,8 @@ def human_member_count(guild: discord.Guild) -> int:
     cached_members = getattr(guild, "members", [])
     if len(cached_members) == member_count:
         return sum(not member.bot for member in cached_members)
-    # Guild counts include the bank bot. Without the privileged members intent,
-    # Discord does not expose every other bot account for an exact subtraction.
-    return max(0, member_count - 1)
+    # Do not infer a human count from member_count: it includes every bot.
+    return 0
 
 
 def guild_leader_starts_at_platinum(member: discord.abc.User | discord.Member) -> bool:
@@ -2848,9 +2848,9 @@ async def tier(interaction: discord.Interaction) -> None:
         benefits = {
             "bronze": "입금·출금 가능 · 대출 신청 불가",
             "silver": "브론즈 혜택 + 아이템·재료 담보 대출",
-            "gold": "실버 혜택 + 신용점수 기반 신용 대출 · 대출 기간 연장",
+            "gold": "실버 혜택 + 신용점수 1점당 2,500벨 신용 대출 · 대출 기간 연장",
             "platinum": (
-                "골드 혜택 + 은행 의뢰(구매 수수료 30%) · 신용 대출 한도 증가"
+                "골드 혜택 + 신용대출 25,000벨 추가 한도 · 은행 의뢰(구매 수수료 30%)"
             ),
             "ace": "플래티넘 혜택 + 대출 이자 0.5%p 인하 · 의뢰 수수료 5%p 감소",
             "vip": "에이스 혜택 + 예금 이자 0.05%p 추가(기본 0.2%) · VIP 라운지",
