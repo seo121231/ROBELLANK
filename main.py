@@ -10,7 +10,7 @@ import re
 import secrets
 import unicodedata
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
@@ -1160,7 +1160,7 @@ async def credit_bp(
 
 
 async def claim_gamble_play(
-    conn: asyncpg.Connection, guild_id: str, user_id: str, today: str
+    conn: asyncpg.Connection, guild_id: str, user_id: str, today: date
 ) -> int:
     row = await conn.fetchrow(
         """INSERT INTO bank_bp_daily_gambles
@@ -1180,8 +1180,8 @@ async def claim_gamble_play(
     return int(row["plays"])
 
 
-def korea_date() -> str:
-    return datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()
+def korea_date() -> date:
+    return datetime.now(ZoneInfo("Asia/Seoul")).date()
 
 
 async def settle_voice_session(
@@ -1319,7 +1319,7 @@ async def play_simple_bp_gamble(
     user_id: str,
     wager: int,
     payout: int,
-    today: str,
+    today: date,
 ) -> tuple[int, int]:
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -1354,7 +1354,7 @@ async def play_simple_bp_gamble(
 
 
 async def start_go_stop(
-    guild_id: str, user_id: str, wager: int, today: str, wins: bool
+    guild_id: str, user_id: str, wager: int, today: date, wins: bool
 ) -> dict[str, object]:
     session_id = str(uuid.uuid4())
     async with pool.acquire() as conn:
@@ -2594,7 +2594,7 @@ async def bp_attendance(interaction: discord.Interaction) -> None:
         async with pool.acquire() as conn:
             async with conn.transaction():
                 bp = await get_bp_account(conn, guild_id, user_id, lock=True)
-                if bp["last_attendance_date"] and str(bp["last_attendance_date"]) == today:
+                if bp["last_attendance_date"] == today:
                     raise ValueError("오늘은 이미 출석 보상을 받았습니다.")
                 await conn.execute(
                     """UPDATE bank_bp_accounts
