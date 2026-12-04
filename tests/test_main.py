@@ -227,7 +227,8 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("캐릭터 Lv.150+", field_text)
         self.assertIn("신용대출 한도 25,000벨 추가", field_text)
         self.assertIn("VIP 라운지", field_text)
-        self.assertIn("골드 · 현재 등급", field_text)
+        self.assertIn("골드, 현재 등급", field_text)
+        self.assertNotIn("·", embed.title + embed.description + field_text)
 
         english = main.build_tier_overview_embed(
             tier_key="gold",
@@ -240,6 +241,10 @@ class BankBotHelpersTest(unittest.IsolatedAsyncioTestCase):
             language="en",
         )
         self.assertIn("**Tier:** Gold", english.description)
+        english_field_text = "\n".join(
+            f"{field.name}\n{field.value}" for field in english.fields
+        )
+        self.assertNotIn("·", english.title + english.description + english_field_text)
         self.assertTrue(
             any(
                 field.name == "Platinum"

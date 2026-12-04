@@ -2745,7 +2745,7 @@ def tier_requirement_text(tier_key: str, language: str) -> str:
                     f"{fmt(requirements['bank_transactions'])}+ completed transactions",
                 ]
             )
-        return " · ".join(parts)
+        return ", ".join(parts)
 
     parts = [
         f"캐릭터 Lv.{requirements['character_level']}+",
@@ -2753,7 +2753,7 @@ def tier_requirement_text(tier_key: str, language: str) -> str:
         f"신용 {requirements['credit_score']}점+",
     ]
     if tier_key == "gold":
-        parts.append(f"계좌 개설 · 기본 명령 {len(BASIC_TIER_USAGE_KEYS)}종 이용")
+        parts.append(f"계좌 개설, 기본 명령 {len(BASIC_TIER_USAGE_KEYS)}종 이용")
     if tier_key == "platinum":
         parts.extend(
             [
@@ -2761,7 +2761,7 @@ def tier_requirement_text(tier_key: str, language: str) -> str:
                 f"완료 거래 {fmt(requirements['bank_transactions'])}+건",
             ]
         )
-    return " · ".join(parts)
+    return ", ".join(parts)
 
 
 def tier_benefit_text(
@@ -2771,42 +2771,42 @@ def tier_benefit_text(
     vip_rate = settings["vip_deposit_rate_bonus"]
     if language == "en":
         benefits = {
-            "bronze": "Deposits and withdrawals · no loans",
+            "bronze": "Deposits and withdrawals, no loans",
             "silver": "Bronze benefits + item/material collateral loans",
             "gold": (
                 "Silver benefits + credit loans at 2,500 Bells per score point "
-                "· loan extensions"
+                ", loan extensions"
             ),
             "platinum": (
                 f"Gold benefits + {platinum_bonus} Bell credit-limit bonus "
-                "· bank requests (30% service fee)"
+                ", bank requests (30% service fee)"
             ),
             "ace": (
                 "Platinum benefits + 0.5 percentage-point lower loan interest "
-                "· request fee reduced by 5 points"
+                ", request fee reduced by 5 points"
             ),
             "vip": (
                 f"Ace benefits + {vip_rate}%p deposit interest "
-                "(0.2%p base) · VIP lounge"
+                "(0.2%p base), VIP lounge"
             ),
         }
     else:
         benefits = {
-            "bronze": "입금·출금 가능 · 대출 불가",
-            "silver": "브론즈 혜택 + 아이템·재료 담보 대출",
+            "bronze": "입금, 출금 가능, 대출 불가",
+            "silver": "브론즈 혜택 + 아이템, 재료 담보 대출",
             "gold": (
-                "실버 혜택 + 신용점수 1점당 2,500벨 신용 대출 · 대출 기간 연장"
+                "실버 혜택 + 신용점수 1점당 2,500벨 신용 대출, 대출 기간 연장"
             ),
             "platinum": (
                 f"골드 혜택 + 신용대출 한도 {platinum_bonus}벨 추가 "
-                "· 은행 의뢰(수수료 30%)"
+                ", 은행 의뢰(수수료 30%)"
             ),
             "ace": (
-                "플래티넘 혜택 + 대출 이자 0.5%p 인하 · 의뢰 수수료 5%p 감소"
+                "플래티넘 혜택 + 대출 이자 0.5%p 인하, 의뢰 수수료 5%p 감소"
             ),
             "vip": (
                 f"에이스 혜택 + 예금 이자 {vip_rate}%p 추가(기본 0.2%) "
-                "· VIP 라운지"
+                ", VIP 라운지"
             ),
         }
     return benefits[tier_key]
@@ -2827,7 +2827,7 @@ def build_tier_overview_embed(
     english = language == "en"
     ordered_tiers = sorted(TIER_ORDER, key=TIER_ORDER.__getitem__)
     tier_name = tier_display_name(tier_key, language)
-    title = "ROBELLANK · BANK TIER" if english else "ROBELLANK · 은행 등급"
+    title = "ROBELLANK BANK TIER" if english else "ROBELLANK 은행 등급"
     current_benefit = tier_benefit_text(tier_key, settings, language)
     if tier_at_least(tier_key, "gold"):
         available_credit = (
@@ -2871,7 +2871,7 @@ def build_tier_overview_embed(
         ),
         inline=False,
     )
-    current_suffix = " · CURRENT" if english else " · 현재 등급"
+    current_suffix = ", CURRENT" if english else ", 현재 등급"
     for key in ordered_tiers:
         display_name = tier_display_name(key, language)
         if key == tier_key:
