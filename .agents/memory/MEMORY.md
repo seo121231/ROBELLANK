@@ -4,3 +4,4 @@
 - [Discord tier role tags](discord-tier-role-tags.md) — read bracketed tier tags exactly: bronze–ace lowercase, `[VIP]` uppercase.
 - [Discord bot installation scope](discord-bot-install-scope.md) — a guild install with only `applications.commands` syncs commands but does not add the bot to the server.
 - [discord.py voice-state cache](discord-voice-state-cache.md) — discord.py 2.7 exposes guild voice state through its internal cache, not a public `Guild.voice_states` property.
+- [Admin currency settings](admin-currency-settings.md) — keep currency setup and partial updates in one admin action; omitted fields must preserve existing values.

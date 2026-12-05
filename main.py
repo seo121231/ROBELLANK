@@ -6502,31 +6502,53 @@ async def currency_list(interaction: discord.Interaction) -> None:
 
 
 @currency_group.command(
-    name="create", description="관리자: 재화를 생성하거나 설정을 갱신합니다"
+    name="create", description="재화를 생성하거나 입력한 설정만 변경합니다"
 )
 @app_commands.checks.has_permissions(administrator=True)
 async def currency_create(
     interaction: discord.Interaction,
     name: str,
-    symbol: str,
-    value: app_commands.Range[float, 0.000001, 1000000.0] = 1,
-    deposit_rate: app_commands.Range[float, 0.0, 100.0] = 0.2,
-    loan_rate: app_commands.Range[float, 0.0, 100.0] = 0,
+    symbol: str | None = None,
+    value: app_commands.Range[float, 0.000001, 1000000.0] | None = None,
+    deposit_rate: app_commands.Range[float, 0.0, 100.0] | None = None,
+    loan_rate: app_commands.Range[float, 0.0, 100.0] | None = None,
 ) -> None:
     async def run():
         guild_id = require_guild(interaction)
+        currency_name = name.strip().lower()
+        currency_symbol = symbol.strip() if symbol is not None else None
+        if currency_symbol == "":
+            raise ValueError("재화 기호를 입력해 주세요.")
         async with pool.acquire() as conn:
+            existing = await conn.fetchrow(
+                "SELECT id FROM bank_currencies WHERE guild_id=$1 AND name=$2",
+                guild_id,
+                currency_name,
+            )
+            if existing is None and currency_symbol is None:
+                raise ValueError("새 재화를 등록하려면 재화 기호를 입력해 주세요.")
+            if existing is not None and all(
+                setting is None
+                for setting in (currency_symbol, value, deposit_rate, loan_rate)
+            ):
+                raise ValueError("변경할 설정을 하나 이상 입력해 주세요.")
             row = await conn.fetchrow(
                 """INSERT INTO bank_currencies
                      (guild_id,name,symbol,exchange_value,deposit_rate,loan_rate,active)
                    VALUES ($1,$2,$3,$4,$5,$6,true)
-                   ON CONFLICT (guild_id,name) DO UPDATE SET symbol=EXCLUDED.symbol,
-                     exchange_value=EXCLUDED.exchange_value,deposit_rate=EXCLUDED.deposit_rate,
-                     loan_rate=EXCLUDED.loan_rate,active=true
+                   ON CONFLICT (guild_id,name) DO UPDATE SET
+                     symbol=COALESCE($7,bank_currencies.symbol),
+                     exchange_value=COALESCE($8,bank_currencies.exchange_value),
+                     deposit_rate=COALESCE($9,bank_currencies.deposit_rate),
+                     loan_rate=COALESCE($10,bank_currencies.loan_rate),active=true
                    RETURNING name,symbol,exchange_value,deposit_rate,loan_rate""",
                 guild_id,
-                name.strip().lower(),
-                symbol.strip(),
+                currency_name,
+                currency_symbol or "",
+                value if value is not None else 1,
+                deposit_rate if deposit_rate is not None else 0.2,
+                loan_rate if loan_rate is not None else 0,
+                currency_symbol,
                 value,
                 deposit_rate,
                 loan_rate,
@@ -6582,59 +6604,6 @@ async def currency_setbase(interaction: discord.Interaction, currency: str) -> N
             f"현재 기본재화는 `{selected['name']}`입니다."
             if already_base
             else f"기본재화를 `{selected['name']}`로 지정했습니다.",
-        )
-
-    await safe_command(interaction, run)
-
-
-@currency_group.command(
-    name="setvalue", description="관리자: 기본재화 기준 환전가치를 변경합니다"
-)
-@app_commands.checks.has_permissions(administrator=True)
-async def currency_setvalue(
-    interaction: discord.Interaction,
-    currency: str,
-    value: app_commands.Range[float, 0.000001, 1000000.0],
-) -> None:
-    async def run():
-        guild_id = require_guild(interaction)
-        async with pool.acquire() as conn:
-            selected = await get_currency(conn, guild_id, currency)
-            await conn.execute(
-                "UPDATE bank_currencies SET exchange_value=$1 WHERE id=$2",
-                value,
-                selected["id"],
-            )
-        await send_private(
-            interaction, f"{selected['name']} 환전가치를 {value}로 변경했습니다."
-        )
-
-    await safe_command(interaction, run)
-
-
-@currency_group.command(
-    name="setrate", description="관리자: 일일 예금·대출 이자율을 변경합니다"
-)
-@app_commands.checks.has_permissions(administrator=True)
-async def currency_setrate(
-    interaction: discord.Interaction,
-    currency: str,
-    deposit_rate: app_commands.Range[float, 0.0, 100.0],
-    loan_rate: app_commands.Range[float, 0.0, 100.0],
-) -> None:
-    async def run():
-        guild_id = require_guild(interaction)
-        async with pool.acquire() as conn:
-            selected = await get_currency(conn, guild_id, currency)
-            await conn.execute(
-                "UPDATE bank_currencies SET deposit_rate=$1,loan_rate=$2 WHERE id=$3",
-                deposit_rate,
-                loan_rate,
-                selected["id"],
-            )
-        await send_private(
-            interaction,
-            f"{selected['name']} 일일 예금 이자 {deposit_rate}% · 대출 이자 {loan_rate}%로 변경했습니다.",
         )
 
     await safe_command(interaction, run)
