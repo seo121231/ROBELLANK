@@ -79,7 +79,7 @@ COMMAND_DESCRIPTION_KO = {
     "profile attendance": "오늘의 BP 출석 보상을 받습니다",
     "profile lottery": "BP를 걸고 즉석복권을 합니다",
     "profile black-white": "흑백을 골라 BP를 겁니다",
-    "profile go-stop": "BP를 걸고 연속 도전 게임을 합니다",
+    "profile go-stop": "GO-STOP에 BP를 걸고 연속 도전합니다",
     "savings convert-bp": "BP를 벨로 환전합니다",
     "services vault history": "내 최근 은행 보관 기록을 확인합니다",
     "requests": "은행 아이템 의뢰",
@@ -325,7 +325,9 @@ def configure_command_registry(tree: app_commands.CommandTree) -> None:
     )
 
     for command in commands_by_path.values():
-        command_path = command.qualified_name.replace("-", " ").title()
+        command_path = command.qualified_name.replace("-", " ").title().replace(
+            "Go Stop", "GO-STOP"
+        )
         if isinstance(command, app_commands.Group):
             descendants = list(command.walk_commands())
             leaf_commands = [
@@ -335,7 +337,8 @@ def configure_command_registry(tree: app_commands.CommandTree) -> None:
             ]
             description = remove_admin_prefix(command.description)
             english_description = english_copy(
-                description, f"Open {command.name.replace('-', ' ').title()} tools"
+                description,
+                f"Open {command.name.replace('-', ' ').title().replace('Go Stop', 'GO-STOP')} tools",
             )[:100]
             is_admin_group = bool(
                 leaf_commands and all(leaf.checks for leaf in leaf_commands)
@@ -1087,7 +1090,7 @@ def bp_payout(stake: int, multiplier: Decimal | int | str) -> int:
 
 def bp_go_stop_wins(roll: int) -> bool:
     if not 0 <= roll <= 99:
-        raise ValueError("고스톱 추첨값은 0~99 사이여야 합니다.")
+        raise ValueError("GO-STOP 추첨값은 0~99 사이여야 합니다.")
     return roll < BP_GO_STOP_WIN_PERCENT
 
 
@@ -1314,6 +1317,248 @@ async def send_bp_response(
     )
 
 
+async def get_bp_gamble_status(guild_id: str, user_id: str) -> tuple[int, int]:
+    today = korea_date()
+    async with pool.acquire() as conn:
+        bp = await get_bp_account(conn, guild_id, user_id)
+        plays = await conn.fetchval(
+            """SELECT plays FROM bank_bp_daily_gambles
+                WHERE guild_id=$1 AND discord_user_id=$2 AND activity_date=$3::date""",
+            guild_id,
+            user_id,
+            today,
+        )
+        active_go_stop = await conn.fetchval(
+            """SELECT EXISTS (
+                 SELECT 1 FROM bank_bp_go_stop_sessions
+                  WHERE guild_id=$1 AND discord_user_id=$2 AND status='active'
+               )""",
+            guild_id,
+            user_id,
+        )
+    if active_go_stop:
+        raise ValueError("진행 중인 GO-STOP 도전을 먼저 마무리하세요.")
+    return int(bp["balance"]), int(plays or 0)
+
+
+def build_bp_instant_embed(
+    game: str,
+    wager: int,
+    balance: int,
+    plays_used: int,
+    language: str,
+) -> discord.Embed:
+    english = language == "en"
+    remaining = max(0, BP_DAILY_GAMBLE_LIMIT - plays_used)
+    if game == "lottery":
+        title = "Instant lottery" if english else "즉석 복권"
+        rules = (
+            "Draw 00–44: no payout\n"
+            "Draw 45–74: 1.5× total payout\n"
+            "Draw 75–99: 2× total payout"
+            if english
+            else "추첨 00~44: 미당첨\n"
+            "추첨 45~74: 베팅액의 1.5배 지급\n"
+            "추첨 75~99: 베팅액의 2배 지급"
+        )
+        action = (
+            "Scratch the ticket to commit your bet."
+            if english
+            else "복권 긁기를 누르면 베팅이 확정됩니다."
+        )
+        button_label = "Scratch ticket" if english else "복권 긁기"
+    else:
+        title = "Black or white" if english else "흑백 승부"
+        rules = (
+            "Choose one side. A correct pick has a 50% chance and pays 2× your wager in total."
+            if english
+            else "흑 또는 백을 고르세요. 적중 확률은 50%이며, 맞히면 베팅액의 2배를 받습니다."
+        )
+        action = (
+            "Your choice commits the bet immediately."
+            if english
+            else "흑 또는 백 버튼을 누르면 베팅이 확정됩니다."
+        )
+        button_label = ""
+
+    embed = discord.Embed(
+        title=title,
+        description=rules,
+        color=BANK_GOLD,
+    )
+    embed.add_field(
+        name="Wager" if english else "베팅 예정",
+        value=f"{fmt(wager)} BP",
+        inline=False,
+    )
+    embed.add_field(
+        name="Available BP" if english else "현재 보유",
+        value=f"{fmt(balance)} BP",
+        inline=False,
+    )
+    embed.add_field(
+        name="Daily starts" if english else "오늘 이용",
+        value=(
+            f"{plays_used}/{BP_DAILY_GAMBLE_LIMIT} · {remaining} left"
+            if english
+            else f"{plays_used}/{BP_DAILY_GAMBLE_LIMIT}회 · {remaining}회 남음"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="Before you play" if english else "진행 안내",
+        value=(
+            f"{action}\nCanceling does not spend BP or a daily play."
+            if english
+            else f"{action}\n취소 버튼은 BP와 오늘 횟수를 사용하지 않습니다."
+        ),
+        inline=False,
+    )
+    if button_label:
+        embed.set_footer(text=button_label)
+    return embed
+
+
+def build_bp_animation_embed(game: str, stage: int, language: str) -> discord.Embed:
+    english = language == "en"
+    if game == "lottery":
+        title = "Ticket in progress" if english else "복권을 긁는 중"
+        frames = (
+            ("Preparing ticket\n`[■□□□□]`", "복권을 펼칩니다\n`[■□□□□]`"),
+            ("Revealing the draw\n`[■■■■□]`", "당첨 숫자를 공개합니다\n`[■■■■□]`"),
+        )
+    else:
+        title = "Mixing the sides" if english else "흑백을 섞는 중"
+        frames = (
+            ("The result is being drawn\n`[● ○ ● ○]`", "결과를 추첨합니다\n`[● ○ ● ○]`"),
+            ("One side is about to appear\n`[○ ● ○ ●]`", "곧 결과가 공개됩니다\n`[○ ● ○ ●]`"),
+        )
+    description = frames[min(max(stage, 0), len(frames) - 1)][0 if english else 1]
+    return discord.Embed(title=title, description=description, color=BANK_GOLD)
+
+
+def build_bp_instant_result_embed(
+    game: str,
+    wager: int,
+    payout: int,
+    balance: int,
+    plays_used: int,
+    language: str,
+    *,
+    roll: int,
+    won: bool,
+    choice: str | None = None,
+) -> discord.Embed:
+    english = language == "en"
+    remaining = max(0, BP_DAILY_GAMBLE_LIMIT - plays_used)
+    net = payout - wager
+    if game == "lottery":
+        title = (
+            ("Ticket winner" if won else "No prize")
+            if english
+            else ("복권 당첨" if won else "복권 미당첨")
+        )
+        _, multiplier = lottery_payout(wager, roll)
+        details = (
+            f"Draw: **{roll:02d}** · payout band: **{multiplier}**"
+            if english
+            else f"추첨 숫자: **{roll:02d}** · 지급 구간: **{multiplier}**"
+        )
+    else:
+        title = (
+            ("Correct pick" if won else "Wrong pick")
+            if english
+            else ("선택 적중" if won else "선택 빗나감")
+        )
+        picked = (
+            ("Black" if choice == "black" else "White")
+            if english
+            else ("흑" if choice == "black" else "백")
+        )
+        drawn = (
+            ("Black" if roll == 0 else "White")
+            if english
+            else ("흑" if roll == 0 else "백")
+        )
+        details = (
+            f"Your pick: **{picked}**\nDraw: **{drawn}**"
+            if english
+            else f"내 선택: **{picked}**\n추첨 결과: **{drawn}**"
+        )
+    embed = discord.Embed(
+        title=title,
+        description=details,
+        color=0x3B9C69 if won else 0xB94B54,
+    )
+    for name, value in (
+        ("Wager" if english else "베팅", f"{fmt(wager)} BP"),
+        ("Total payout" if english else "총 지급", f"{fmt(payout)} BP"),
+        (
+            "Net result" if english else "순손익",
+            f"{'+' if net > 0 else ''}{fmt(net)} BP",
+        ),
+        ("New balance" if english else "결과 잔액", f"{fmt(balance)} BP"),
+        (
+            "Daily starts" if english else "오늘 이용",
+            f"{plays_used}/{BP_DAILY_GAMBLE_LIMIT} · {remaining} left"
+            if english
+            else f"{plays_used}/{BP_DAILY_GAMBLE_LIMIT}회 · {remaining}회 남음",
+        ),
+    ):
+        embed.add_field(name=name, value=value, inline=False)
+    embed.set_footer(
+        text=(
+            "Payout includes the returned stake."
+            if english
+            else "총 지급액에는 돌려받는 베팅 원금이 포함됩니다."
+        )
+    )
+    return embed
+
+
+def build_go_stop_embed(
+    language: str,
+    *,
+    title: str,
+    description: str,
+    wager: int,
+    cashout: int,
+    rounds: int,
+    plays_remaining: int | None = None,
+    color: int = BANK_GOLD,
+    closed: bool = False,
+) -> discord.Embed:
+    english = language == "en"
+    embed = discord.Embed(title=title, description=description, color=color)
+    for name, value in (
+        ("Original wager" if english else "처음 베팅", f"{fmt(wager)} BP"),
+        ("Current cash-out" if english else "현재 받기", f"{fmt(cashout)} BP"),
+        ("Consecutive wins" if english else "연속 성공", f"{fmt(rounds)}"),
+    ):
+        embed.add_field(name=name, value=value, inline=False)
+    if plays_remaining is not None:
+        used = BP_DAILY_GAMBLE_LIMIT - plays_remaining
+        embed.add_field(
+            name="Daily starts" if english else "오늘 도박 이용",
+            value=(
+                f"{used}/{BP_DAILY_GAMBLE_LIMIT} · {plays_remaining} left"
+                if english
+                else f"{used}/{BP_DAILY_GAMBLE_LIMIT}회 · {plays_remaining}회 남음"
+            ),
+            inline=False,
+        )
+    if closed:
+        footer = "This game is finished." if english else "이 도전은 종료되었습니다."
+    else:
+        footer = (
+            "Each next round has a 49% win chance; a loss forfeits the current cash-out."
+            if english
+            else "다음 도전의 성공 확률은 49%이며, 실패하면 현재 받을 금액을 잃습니다."
+        )
+    embed.set_footer(text=footer)
+    return embed
+
+
 async def play_simple_bp_gamble(
     guild_id: str,
     user_id: str,
@@ -1334,7 +1579,7 @@ async def play_simple_bp_gamble(
                 guild_id,
                 user_id,
             ):
-                raise ValueError("진행 중인 고스톱 도전을 먼저 마무리하세요.")
+                raise ValueError("진행 중인 GO-STOP 도전을 먼저 마무리하세요.")
             plays = await claim_gamble_play(conn, guild_id, user_id, today)
             new_balance = int(bp["balance"]) - wager + payout
             if new_balance > BP_MAX_BALANCE:
@@ -1361,7 +1606,7 @@ async def start_go_stop(
         async with conn.transaction():
             bp = await get_bp_account(conn, guild_id, user_id, lock=True)
             active_session = await conn.fetchrow(
-                """SELECT id,cashout_amount,rounds FROM bank_bp_go_stop_sessions
+                """SELECT id,wager,cashout_amount,rounds FROM bank_bp_go_stop_sessions
                     WHERE guild_id=$1 AND discord_user_id=$2 AND status='active'
                     FOR UPDATE""",
                 guild_id,
@@ -1377,6 +1622,7 @@ async def start_go_stop(
                 )
                 return {
                     "id": str(active_session["id"]),
+                    "wager": int(active_session["wager"]),
                     "cashout": int(active_session["cashout_amount"]),
                     "balance": int(bp["balance"]),
                     "plays": int(plays or 0),
@@ -1411,6 +1657,7 @@ async def start_go_stop(
             new_balance = int(bp["balance"]) - wager
     return {
         "id": session_id,
+        "wager": wager,
         "cashout": cashout,
         "balance": new_balance,
         "plays": plays,
@@ -1431,7 +1678,7 @@ async def resolve_go_stop(
                 session_id,
             )
             if identity is None or str(identity["discord_user_id"]) != user_id:
-                raise ValueError("이 고스톱 도전을 찾을 수 없습니다.")
+                raise ValueError("이 GO-STOP 도전을 찾을 수 없습니다.")
             bp = await get_bp_account(
                 conn, str(identity["guild_id"]), user_id, lock=True
             )
@@ -1442,9 +1689,9 @@ async def resolve_go_stop(
                 session_id,
             )
             if session is None or str(session["discord_user_id"]) != user_id:
-                raise ValueError("이 고스톱 도전을 찾을 수 없습니다.")
+                raise ValueError("이 GO-STOP 도전을 찾을 수 없습니다.")
             if session["status"] != "active":
-                raise ValueError("이 고스톱 도전은 이미 종료되었습니다.")
+                raise ValueError("이 GO-STOP 도전은 이미 종료되었습니다.")
             if action == "continue":
                 if not wins:
                     await conn.execute(
@@ -1453,7 +1700,12 @@ async def resolve_go_stop(
                             WHERE id=$1::uuid""",
                         session_id,
                     )
-                    return {"status": "lost", "cashout": 0, "rounds": session["rounds"]}
+                    return {
+                        "status": "lost",
+                        "cashout": 0,
+                        "rounds": session["rounds"],
+                        "wager": int(session["wager"]),
+                    }
                 cashout = min(
                     bp_payout(
                         int(session["cashout_amount"]), BP_GO_STOP_MULTIPLIER
@@ -1469,7 +1721,12 @@ async def resolve_go_stop(
                     cashout,
                     rounds,
                 )
-                return {"status": "active", "cashout": cashout, "rounds": rounds}
+                return {
+                    "status": "active",
+                    "cashout": cashout,
+                    "rounds": rounds,
+                    "wager": int(session["wager"]),
+                }
 
             if action == "cashout":
                 cashout = min(
@@ -1496,8 +1753,9 @@ async def resolve_go_stop(
                     "status": "cashed_out",
                     "cashout": cashout,
                     "rounds": session["rounds"],
+                    "wager": int(session["wager"]),
                 }
-    raise ValueError("고스톱 처리 요청이 올바르지 않습니다.")
+    raise ValueError("GO-STOP 처리 요청이 올바르지 않습니다.")
 
 
 PERSISTENT_BP_VIEW_IDS: set[str] = set()
@@ -1513,19 +1771,224 @@ async def reply_bp_component(
         await interaction.response.send_message(content)
 
 
+class BPInstantGameView(discord.ui.View):
+    def __init__(
+        self, game: str, wager: int, owner_id: int, language: str
+    ) -> None:
+        super().__init__(timeout=300)
+        self.game = game
+        self.wager = wager
+        self.owner_id = owner_id
+        self.language = language
+        self._action_lock = asyncio.Lock()
+        self._finished = False
+        english = language == "en"
+
+        if game == "lottery":
+            action_button = discord.ui.Button(
+                label="Scratch" if english else "복권 긁기",
+                style=discord.ButtonStyle.success,
+                row=0,
+            )
+            action_button.callback = self.scratch
+            self.add_item(action_button)
+        else:
+            black_button = discord.ui.Button(
+                label="Choose black" if english else "흑 선택",
+                style=discord.ButtonStyle.secondary,
+                row=0,
+            )
+            white_button = discord.ui.Button(
+                label="Choose white" if english else "백 선택",
+                style=discord.ButtonStyle.primary,
+                row=0,
+            )
+
+            async def choose_black(interaction: discord.Interaction) -> None:
+                await self.play(interaction, "black")
+
+            async def choose_white(interaction: discord.Interaction) -> None:
+                await self.play(interaction, "white")
+
+            black_button.callback = choose_black
+            white_button.callback = choose_white
+            self.add_item(black_button)
+            self.add_item(white_button)
+
+        cancel_button = discord.ui.Button(
+            label="Cancel" if english else "취소",
+            style=discord.ButtonStyle.danger,
+            row=1,
+        )
+        cancel_button.callback = self.cancel
+        self.add_item(cancel_button)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.owner_id:
+            return True
+        await interaction.response.send_message(
+            "Only the person who opened this game can use its buttons."
+            if self.language == "en"
+            else "이 게임을 연 사용자만 버튼을 사용할 수 있습니다.",
+            ephemeral=True,
+        )
+        return False
+
+    async def cancel(self, interaction: discord.Interaction) -> None:
+        if self._action_lock.locked():
+            await interaction.response.send_message(
+                "The draw is already in progress."
+                if self.language == "en"
+                else "이미 결과를 확인하고 있습니다.",
+                ephemeral=True,
+            )
+            return
+        async with self._action_lock:
+            if self._finished:
+                await interaction.response.send_message(
+                    "This game is already complete."
+                    if self.language == "en"
+                    else "이 게임은 이미 끝났습니다.",
+                    ephemeral=True,
+                )
+                return
+            self._finished = True
+            await interaction.response.edit_message(
+                embed=discord.Embed(
+                    title="Game canceled" if self.language == "en" else "게임 취소",
+                    description=(
+                        "No BP or daily play was used."
+                        if self.language == "en"
+                        else "BP와 오늘 도박 횟수는 사용되지 않았습니다."
+                    ),
+                    color=0x747F8D,
+                ),
+                view=None,
+            )
+
+    async def scratch(self, interaction: discord.Interaction) -> None:
+        await self.play(interaction)
+
+    async def play(
+        self, interaction: discord.Interaction, choice: str | None = None
+    ) -> None:
+        if self._action_lock.locked():
+            await interaction.response.send_message(
+                "This draw is already in progress."
+                if self.language == "en"
+                else "이미 결과를 확인하고 있습니다.",
+                ephemeral=True,
+            )
+            return
+        async with self._action_lock:
+            if self._finished:
+                await interaction.response.send_message(
+                    "This game is already complete."
+                    if self.language == "en"
+                    else "이 게임은 이미 끝났습니다.",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer()
+            try:
+                roll = secrets.randbelow(100 if self.game == "lottery" else 2)
+                if self.game == "lottery":
+                    payout, _ = lottery_payout(self.wager, roll)
+                    won = payout > 0
+                else:
+                    assert choice is not None
+                    payout, won = black_white_payout(self.wager, choice, roll)
+
+                for stage in range(2):
+                    await interaction.message.edit(
+                        embed=build_bp_animation_embed(
+                            self.game, stage, self.language
+                        ),
+                        view=self,
+                    )
+                    await asyncio.sleep(0.65)
+
+                guild_id = require_guild(interaction)
+                balance, plays = await play_simple_bp_gamble(
+                    guild_id,
+                    str(interaction.user.id),
+                    self.wager,
+                    payout,
+                    korea_date(),
+                )
+                self._finished = True
+                await interaction.message.edit(
+                    embed=build_bp_instant_result_embed(
+                        self.game,
+                        self.wager,
+                        payout,
+                        balance,
+                        plays,
+                        self.language,
+                        roll=roll,
+                        won=won,
+                        choice=choice,
+                    ),
+                    view=None,
+                )
+            except ValueError as error:
+                self._finished = True
+                english_errors = {
+                    "보유 BP가 베팅 금액보다 적습니다.": "You do not have enough BP for this wager.",
+                    "오늘의 도박 횟수 15회를 모두 사용했습니다.": "You have used all 15 daily gambling plays.",
+                    "진행 중인 GO-STOP 도전을 먼저 마무리하세요.": "Finish your active GO-STOP game first.",
+                }
+                await interaction.message.edit(
+                    embed=discord.Embed(
+                        title="Could not play" if self.language == "en" else "게임을 진행할 수 없습니다",
+                        description=(
+                            english_errors.get(str(error), "The game could not be completed.")
+                            if self.language == "en"
+                            else str(error)
+                        ),
+                        color=0xB94B54,
+                    ),
+                    view=None,
+                )
+            except asyncpg.PostgresError:
+                self._finished = True
+                logger.exception("Could not settle BP instant game")
+                await interaction.message.edit(
+                    embed=discord.Embed(
+                        title="Result could not be confirmed" if self.language == "en" else "결과를 확인할 수 없습니다",
+                        description=(
+                            "Check `/profile bp` before starting another game."
+                            if self.language == "en"
+                            else "다시 게임을 시작하기 전에 `/profile bp`에서 잔액과 이용 횟수를 확인해 주세요."
+                        ),
+                        color=0xB94B54,
+                    ),
+                    view=None,
+                )
+
+
 class GoStopView(discord.ui.View):
-    def __init__(self, session_id: str, owner_id: int, language: str):
+    def __init__(
+        self,
+        session_id: str,
+        owner_id: int,
+        language: str,
+        plays_remaining: int | None = None,
+    ):
         super().__init__(timeout=None)
         self.session_id = session_id
         self.owner_id = owner_id
         self.language = language
+        self.plays_remaining = plays_remaining
+        self._action_lock = asyncio.Lock()
         continue_button = discord.ui.Button(
             label="한 번 더" if language == "ko" else "Go again",
             style=discord.ButtonStyle.success,
             custom_id=f"bp:go-stop:{session_id}:continue",
         )
         cashout_button = discord.ui.Button(
-            label="그만하고 받기" if language == "ko" else "Stop and collect",
+            label="그만하고 받기" if language == "ko" else "Collect now",
             style=discord.ButtonStyle.primary,
             custom_id=f"bp:go-stop:{session_id}:cashout",
         )
@@ -1538,85 +2001,140 @@ class GoStopView(discord.ui.View):
         self, interaction: discord.Interaction, action: str
     ) -> None:
         if interaction.user.id != self.owner_id:
-            await reply_bp_component(
-                interaction,
-                "이 도전을 시작한 사용자만 버튼을 누를 수 있습니다.",
-                "Only the user who started this game can use these buttons.",
-                self.language,
+            await interaction.response.send_message(
+                "Only the user who started this game can use these buttons."
+                if self.language == "en"
+                else "이 도전을 시작한 사용자만 버튼을 누를 수 있습니다.",
+                ephemeral=True,
             )
             return
-        try:
-            result = await resolve_go_stop(
-                self.session_id,
-                str(interaction.user.id),
-                action,
-                wins=bp_go_stop_wins(secrets.randbelow(100))
-                if action == "continue"
-                else False,
-            )
-        except ValueError as error:
-            await reply_bp_component(
-                interaction,
-                str(error),
-                {
-                    "이 고스톱 도전을 찾을 수 없습니다.": "This Go Stop game was not found.",
-                    "이 고스톱 도전은 이미 종료되었습니다.": "This Go Stop game has already ended.",
-                }.get(str(error), "The Go Stop action could not be completed."),
-                self.language,
+        if self._action_lock.locked():
+            await interaction.response.send_message(
+                "A round is already in progress."
+                if self.language == "en"
+                else "이미 한 라운드를 진행 중입니다.",
+                ephemeral=True,
             )
             return
-        except asyncpg.PostgresError:
-            logger.exception("Could not resolve BP Go Stop action")
-            await reply_bp_component(
-                interaction,
-                "데이터베이스 문제로 고스톱을 처리하지 못했습니다.",
-                "A database error prevented the Go Stop action.",
-                self.language,
-            )
-            return
-
-        rounds = int(result["rounds"])
-        cashout = int(result["cashout"])
-        status = str(result["status"])
-        if status == "active":
-            korean = (
-                f"고스톱 성공! 현재 받을 수 있는 금액: {fmt(cashout)} BP · "
-                f"연속 성공 {rounds}회. 한 번 더 도전하거나 지금 받을 수 있습니다."
-            )
-            english = (
-                f"Go Stop won! Current cash-out: {fmt(cashout)} BP · "
-                f"{rounds} consecutive wins. Continue or collect now."
-            )
-            await interaction.response.edit_message(
-                content=None,
-                embed=build_message_embed(
-                    korean if self.language == "ko" else english
+        async with self._action_lock:
+            await interaction.response.defer()
+            await interaction.message.edit(
+                embed=discord.Embed(
+                    title="Drawing the next round" if self.language == "en" else "다음 라운드 추첨 중",
+                    description=(
+                        "Your current cash-out is at risk."
+                        if self.language == "en"
+                        else "현재 받을 금액이 걸려 있습니다."
+                    ),
+                    color=BANK_GOLD,
                 ),
                 view=self,
             )
-            return
+            await asyncio.sleep(0.65)
+            try:
+                result = await resolve_go_stop(
+                    self.session_id,
+                    str(interaction.user.id),
+                    action,
+                    wins=bp_go_stop_wins(secrets.randbelow(100))
+                    if action == "continue"
+                    else False,
+                )
+            except ValueError as error:
+                self.stop()
+                bot.remove_view(self)
+                PERSISTENT_BP_VIEW_IDS.discard(self.session_id)
+                english_errors = {
+                    "이 GO-STOP 도전을 찾을 수 없습니다.": "This GO-STOP game was not found.",
+                    "이 GO-STOP 도전은 이미 종료되었습니다.": "This GO-STOP game has already ended.",
+                }
+                await interaction.message.edit(
+                    embed=discord.Embed(
+                        title="Game ended" if self.language == "en" else "게임 종료",
+                        description=(
+                            english_errors.get(str(error), "The GO-STOP action could not be completed.")
+                            if self.language == "en"
+                            else str(error)
+                        ),
+                        color=0xB94B54,
+                    ),
+                    view=None,
+                )
+                return
+            except asyncpg.PostgresError:
+                logger.exception("Could not resolve BP Go Stop action")
+                await interaction.message.edit(
+                    embed=discord.Embed(
+                        title="Could not confirm the result" if self.language == "en" else "결과를 확인할 수 없습니다",
+                        description=(
+                            "Check `/profile bp` before using the buttons again."
+                            if self.language == "en"
+                            else "`/profile bp`에서 잔액과 진행 상황을 확인한 뒤 버튼을 다시 사용해 주세요."
+                        ),
+                        color=0xB94B54,
+                    ),
+                    view=self,
+                )
+                return
 
-        if status == "lost":
-            korean = f"고스톱 실패로 베팅 BP를 잃었습니다. 연속 성공 {rounds}회."
-            english = f"Go Stop failed and the wager was lost. Consecutive wins: {rounds}."
-        else:
-            korean = (
-                f"고스톱을 멈추고 {fmt(cashout)} BP를 받았습니다. "
-                f"연속 성공 {rounds}회."
+            rounds = int(result["rounds"])
+            cashout = int(result["cashout"])
+            wager = int(result["wager"])
+            status = str(result["status"])
+            if status == "active":
+                title = "Go again or collect" if self.language == "en" else "계속 도전하거나 받기"
+                description = (
+                    "You won this round. Continue to double the current cash-out, or collect it now."
+                    if self.language == "en"
+                    else "이번 라운드에 성공했습니다. 한 번 더 성공하면 현재 받을 금액이 두 배가 되고, 지금 받으면 확정됩니다."
+                )
+                await interaction.message.edit(
+                    embed=build_go_stop_embed(
+                        self.language,
+                        title=title,
+                        description=description,
+                        wager=wager,
+                        cashout=cashout,
+                        rounds=rounds,
+                        plays_remaining=self.plays_remaining,
+                    ),
+                    view=self,
+                )
+                return
+
+            self.stop()
+            if status == "lost":
+                title = "Round lost" if self.language == "en" else "도전 실패"
+                description = (
+                    f"The {fmt(wager)} BP wager was lost · net result -{fmt(wager)} BP."
+                    if self.language == "en"
+                    else f"처음 베팅한 {fmt(wager)} BP를 잃었습니다 · 순손익 -{fmt(wager)} BP."
+                )
+                color = 0xB94B54
+            else:
+                title = "BP collected" if self.language == "en" else "BP 받기 완료"
+                description = (
+                    f"Collected {fmt(cashout)} BP · net result {fmt(cashout - wager)} BP."
+                    if self.language == "en"
+                    else f"{fmt(cashout)} BP를 받았습니다 · 순손익 {fmt(cashout - wager)} BP."
+                )
+                color = 0x3B9C69
+            await interaction.message.edit(
+                embed=build_go_stop_embed(
+                    self.language,
+                    title=title,
+                    description=description,
+                    wager=wager,
+                    cashout=cashout,
+                    rounds=rounds,
+                    plays_remaining=self.plays_remaining,
+                    color=color,
+                    closed=True,
+                ),
+                view=None,
             )
-            english = (
-                f"You stopped and collected {fmt(cashout)} BP after "
-                f"{rounds} consecutive wins."
-            )
-        await interaction.response.edit_message(
-            content=None,
-            embed=build_message_embed(
-                korean if self.language == "ko" else english
-            ),
-            view=None,
-        )
-        bot.remove_view(self)
-        PERSISTENT_BP_VIEW_IDS.discard(self.session_id)
+            bot.remove_view(self)
+            PERSISTENT_BP_VIEW_IDS.discard(self.session_id)
 
     async def continue_game(self, interaction: discord.Interaction) -> None:
         await self.handle_action(interaction, "continue")
@@ -2555,32 +3073,75 @@ async def bp_balance(interaction: discord.Interaction) -> None:
                 today,
             )
         used_plays = int(plays_today or 0)
-        message = (
-            f"BP 잔액: {fmt(balance)} · 누적 획득: {fmt(lifetime_earned)}\n"
-            f"서버 레벨: {fmt(level)} · 다음 레벨까지 "
-            f"{fmt(max(0, next_level_total - lifetime_earned))} BP "
-            f"(레벨 {fmt(next_level)} 기준 {fmt(next_level_total)} BP)\n"
-            f"오늘 도박: {used_plays}/{BP_DAILY_GAMBLE_LIMIT}회"
+        language = await get_user_language(interaction.user.id)
+        english = language == "en"
+        embed = discord.Embed(
+            title="BP account" if english else "BP 계정 현황",
+            color=BANK_GOLD,
+        )
+        embed.add_field(
+            name="Available balance" if english else "사용 가능 잔액",
+            value=f"{fmt(balance)} BP",
+            inline=False,
+        )
+        embed.add_field(
+            name="Lifetime earned" if english else "누적 획득",
+            value=f"{fmt(lifetime_earned)} BP",
+            inline=False,
+        )
+        embed.add_field(
+            name="Server level" if english else "서버 레벨",
+            value=(
+                f"Level {fmt(level)}\n{fmt(max(0, next_level_total - lifetime_earned))} BP to level {fmt(next_level)}"
+                if english
+                else f"현재 레벨 {fmt(level)}\n다음 레벨까지 {fmt(max(0, next_level_total - lifetime_earned))} BP"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="Today's gambling" if english else "오늘 도박 이용",
+            value=(
+                f"{used_plays}/{BP_DAILY_GAMBLE_LIMIT} starts"
+                if english
+                else f"{used_plays}/{BP_DAILY_GAMBLE_LIMIT}회"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="How to earn BP" if english else "BP 획득 방법",
+            value=(
+                "Chat message: +50 BP\nVoice: +25 BP per complete minute\nDaily attendance: +1,000 BP"
+                if english
+                else "채팅 메시지: 50 BP\n음성 채널: 완료된 1분마다 25 BP\n일일 출석: 1,000 BP"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="Games" if english else "게임 안내",
+            value=(
+                "Lottery: 0×, 1.5×, or 2× total payout\n"
+                "Black/white: 50% chance, 2× total payout\n"
+                "GO-STOP: 49% per round; collect or risk the current payout"
+                if english
+                else "복권: 0배·1.5배·2배 지급\n"
+                "흑백: 50% 확률로 2배 지급\n"
+                "GO-STOP: 라운드별 성공 49% · 현재 금액 받기 또는 계속 도전"
+            ),
+            inline=False,
         )
         if active_session:
-            message += (
-                f"\n진행 중인 고스톱: 현재 받을 수 있는 금액 "
-                f"{fmt(active_session['cashout_amount'])} BP · "
-                f"연속 성공 {fmt(active_session['rounds'])}회"
+            embed.add_field(
+                name="Active GO-STOP" if english else "진행 중인 GO-STOP",
+                value=(
+                    f"Cash-out: {fmt(active_session['cashout_amount'])} BP\n"
+                    f"Consecutive wins: {fmt(active_session['rounds'])}"
+                    if english
+                    else f"현재 받기: {fmt(active_session['cashout_amount'])} BP\n"
+                    f"연속 성공: {fmt(active_session['rounds'])}회"
+                ),
+                inline=False,
             )
-        english = (
-            f"BP balance: {fmt(balance)} · Lifetime earned: {fmt(lifetime_earned)}\n"
-            f"Server level: {fmt(level)} · "
-            f"{fmt(max(0, next_level_total - lifetime_earned))} BP to level "
-            f"{fmt(next_level)} ({fmt(next_level_total)} BP total)\n"
-            f"Today's gambling: {used_plays}/{BP_DAILY_GAMBLE_LIMIT} plays"
-        )
-        if active_session:
-            english += (
-                f"\nActive Go Stop: cash-out {fmt(active_session['cashout_amount'])} BP · "
-                f"{fmt(active_session['rounds'])} consecutive wins"
-            )
-        await send_bp_response(interaction, message, english)
+        await send_public(interaction, embed=embed, language=language)
 
     await safe_command(interaction, run)
 
@@ -2626,58 +3187,53 @@ async def bp_lottery(
     wager: app_commands.Range[int, 1, 2_147_483_647],
 ) -> None:
     async def run():
-        roll = secrets.randbelow(100)
-        payout, multiplier = lottery_payout(wager, roll)
         guild_id = require_guild(interaction)
-        balance, plays = await play_simple_bp_gamble(
-            guild_id, str(interaction.user.id), wager, payout, korea_date()
+        balance, plays = await get_bp_gamble_status(
+            guild_id, str(interaction.user.id)
         )
-        remaining = BP_DAILY_GAMBLE_LIMIT - plays
-        await send_bp_response(
+        if wager > balance:
+            raise ValueError("보유 BP가 베팅 금액보다 적습니다.")
+        if plays >= BP_DAILY_GAMBLE_LIMIT:
+            raise ValueError("오늘의 도박 횟수 15회를 모두 사용했습니다.")
+        language = await get_user_language(interaction.user.id)
+        await send_public(
             interaction,
-            f"즉석복권 결과: {multiplier} · 베팅 {fmt(wager)} BP · "
-            f"받은 BP {fmt(payout)} · 잔액 {fmt(balance)} BP · "
-            f"오늘 남은 도박 {remaining}회",
-            f"Instant lottery: {multiplier} · wager {fmt(wager)} BP · "
-            f"payout {fmt(payout)} BP · balance {fmt(balance)} BP · "
-            f"{remaining} gambling plays left today.",
+            embed=build_bp_instant_embed(
+                "lottery", wager, balance, plays, language
+            ),
+            view=BPInstantGameView(
+                "lottery", wager, interaction.user.id, language
+            ),
+            language=language,
         )
 
     await safe_command(interaction, run)
 
 
 @bot.tree.command(name="black-white", description="흑백을 골라 BP를 겁니다")
-@app_commands.choices(
-    color=[
-        app_commands.Choice(name="흑", value="black"),
-        app_commands.Choice(name="백", value="white"),
-    ]
-)
 async def bp_black_white(
     interaction: discord.Interaction,
     wager: app_commands.Range[int, 1, 2_147_483_647],
-    color: app_commands.Choice[str],
 ) -> None:
     async def run():
-        roll = secrets.randbelow(2)
-        payout, won = black_white_payout(wager, color.value, roll)
         guild_id = require_guild(interaction)
-        balance, plays = await play_simple_bp_gamble(
-            guild_id, str(interaction.user.id), wager, payout, korea_date()
+        balance, plays = await get_bp_gamble_status(
+            guild_id, str(interaction.user.id)
         )
-        remaining = BP_DAILY_GAMBLE_LIMIT - plays
-        chosen = "흑" if color.value == "black" else "백"
-        chosen_en = "black" if color.value == "black" else "white"
-        result = "성공" if won else "실패"
-        result_en = "won" if won else "lost"
-        await send_bp_response(
+        if wager > balance:
+            raise ValueError("보유 BP가 베팅 금액보다 적습니다.")
+        if plays >= BP_DAILY_GAMBLE_LIMIT:
+            raise ValueError("오늘의 도박 횟수 15회를 모두 사용했습니다.")
+        language = await get_user_language(interaction.user.id)
+        await send_public(
             interaction,
-            f"흑백 결과: {chosen} 선택 {result} · 베팅 {fmt(wager)} BP · "
-            f"받은 BP {fmt(payout)} · 잔액 {fmt(balance)} BP · "
-            f"오늘 남은 도박 {remaining}회",
-            f"Black/white: your {chosen_en} pick {result_en} · "
-            f"wager {fmt(wager)} BP · payout {fmt(payout)} BP · "
-            f"balance {fmt(balance)} BP · {remaining} gambling plays left today.",
+            embed=build_bp_instant_embed(
+                "black-white", wager, balance, plays, language
+            ),
+            view=BPInstantGameView(
+                "black-white", wager, interaction.user.id, language
+            ),
+            language=language,
         )
 
     await safe_command(interaction, run)
@@ -2700,43 +3256,75 @@ async def bp_go_stop(
         )
         language = await get_user_language(interaction.user.id)
         if not result["wins"]:
-            content = (
-                f"고스톱 첫 도전 실패. {fmt(wager)} BP를 잃었습니다. "
-                f"오늘 남은 도박 {BP_DAILY_GAMBLE_LIMIT - int(result['plays'])}회"
-                if language == "ko"
-                else f"Go Stop first round lost. You lost {fmt(wager)} BP. "
-                f"{BP_DAILY_GAMBLE_LIMIT - int(result['plays'])} gambling plays left today."
+            remaining = BP_DAILY_GAMBLE_LIMIT - int(result["plays"])
+            await send_public(
+                interaction,
+                embed=build_go_stop_embed(
+                    language,
+                    title="First round lost" if language == "en" else "첫 도전 실패",
+                    description=(
+                        f"The {fmt(wager)} BP wager was lost · net result -{fmt(wager)} BP."
+                        if language == "en"
+                        else f"베팅한 {fmt(wager)} BP를 잃었습니다 · 순손익 -{fmt(wager)} BP."
+                    ),
+                    wager=wager,
+                    cashout=0,
+                    rounds=0,
+                    plays_remaining=remaining,
+                    color=0xB94B54,
+                    closed=True,
+                ),
+                language=language,
             )
-            await send_public(interaction, content, language=language)
             return
 
         session_id = str(result["id"])
-        view = GoStopView(session_id, interaction.user.id, language)
+        plays_remaining = BP_DAILY_GAMBLE_LIMIT - int(result["plays"])
+        view = GoStopView(
+            session_id, interaction.user.id, language, plays_remaining
+        )
         if session_id not in PERSISTENT_BP_VIEW_IDS:
             bot.add_view(view)
             PERSISTENT_BP_VIEW_IDS.add(session_id)
         if result["resume"]:
-            content = (
-                f"진행 중인 고스톱 도전을 다시 열었습니다. 입력한 베팅은 사용하지 않았습니다. "
-                f"현재 받을 수 있는 금액 {fmt(result['cashout'])} BP · "
-                f"연속 성공 {fmt(result['rounds'])}회."
-                if language == "ko"
-                else f"Resumed your active Go Stop game. Your newly entered wager was not used. "
-                f"Current cash-out: {fmt(result['cashout'])} BP · "
-                f"{fmt(result['rounds'])} consecutive wins."
+            await send_public(
+                interaction,
+                embed=build_go_stop_embed(
+                    language,
+                    title="Active GO-STOP" if language == "en" else "진행 중인 GO-STOP",
+                    description=(
+                        "Your newly entered wager was not used. Choose whether to continue or collect."
+                        if language == "en"
+                        else "이번에 입력한 베팅은 사용하지 않았습니다. 계속 도전하거나 현재 금액을 받을 수 있습니다."
+                    ),
+                    wager=int(result["wager"]),
+                    cashout=int(result["cashout"]),
+                    rounds=int(result["rounds"]),
+                    plays_remaining=plays_remaining,
+                ),
+                view=view,
+                language=language,
             )
-            await send_public(interaction, content, view=view, language=language)
             return
-        content = (
-            f"고스톱 첫 도전 성공! 현재 받을 수 있는 금액 {fmt(result['cashout'])} BP · "
-            f"한 번 더 도전하거나 지금 받을 수 있습니다. "
-            f"오늘 남은 도박 {BP_DAILY_GAMBLE_LIMIT - int(result['plays'])}회"
-            if language == "ko"
-            else f"Go Stop first round won! Current cash-out: {fmt(result['cashout'])} BP. "
-            f"Continue or collect now. "
-            f"{BP_DAILY_GAMBLE_LIMIT - int(result['plays'])} gambling plays left today."
+        await send_public(
+            interaction,
+            embed=build_go_stop_embed(
+                language,
+                title="First round won" if language == "en" else "첫 도전 성공",
+                description=(
+                    "Continue to double the current cash-out, or collect it now."
+                    if language == "en"
+                    else "한 번 더 성공하면 현재 받을 금액이 두 배가 됩니다. 지금 받으면 금액이 확정됩니다."
+                ),
+                wager=int(result["wager"]),
+                cashout=int(result["cashout"]),
+                rounds=int(result["rounds"]),
+                plays_remaining=plays_remaining,
+                color=0x3B9C69,
+            ),
+            view=view,
+            language=language,
         )
-        await send_public(interaction, content, view=view, language=language)
 
     await safe_command(interaction, run)
 
@@ -3885,6 +4473,8 @@ def build_help_entries(language: str) -> list[str]:
             action = command.qualified_name.removeprefix(
                 category + " "
             ).replace("-", " ")
+            if command.qualified_name == "profile go-stop":
+                action = "GO-STOP"
             entries.append(
                 f"`/{category}` → `{action}` — "
                 f"{localized_command_description(command, language)}"
@@ -3994,7 +4584,7 @@ def build_category_page_embed(
     start = page * CATEGORY_PAGE_SIZE
     page_commands = commands[start : start + CATEGORY_PAGE_SIZE]
     lines = [
-        f"{command.qualified_name.removeprefix(category_name + ' ')} — "
+        f"{'GO-STOP' if command.qualified_name == 'profile go-stop' else command.qualified_name.removeprefix(category_name + ' ')} — "
         f"{localized_command_description(command, language)}"
         for command in page_commands
     ]
@@ -4510,9 +5100,13 @@ class CategoryActionView(discord.ui.View):
             max_values=1,
             options=[
                 discord.SelectOption(
-                    label=command.qualified_name.removeprefix(
-                        category + " "
-                    ).replace("-", " ")[:100],
+                    label=(
+                        "GO-STOP"
+                        if command.qualified_name == "profile go-stop"
+                        else command.qualified_name.removeprefix(
+                            category + " "
+                        ).replace("-", " ")[:100]
+                    ),
                     value=command.qualified_name,
                     description=localized_command_description(
                         command, language
