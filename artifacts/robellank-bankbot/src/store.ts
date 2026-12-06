@@ -103,6 +103,29 @@ export const kstMinuteOfDay = (date = new Date()) => {
   return hour * 60 + minute;
 };
 
+export const COIN_CURRENCY_NAME = "coin";
+export const COIN_CURRENCY_SYMBOL = "COIN";
+export const COIN_EXCHANGE_VALUE = 10;
+export const GAME_MANAGER_ROLE_ID = "1578671683756228609";
+export const MANAGEMENT_ROLE_ID = "1523122946032275456";
+export const TRADING_ROLE_ID = "1523122304295506020";
+
+export function calculateGameManagerFeePool(feeAmount: number): number {
+  if (feeAmount <= 0) return 0;
+  return Math.round(feeAmount * 0.35);
+}
+
+export function splitEqualShares(
+  totalAmount: number,
+  recipientIds: string[],
+): Record<string, number> {
+  const uniqueIds = [...new Set(recipientIds.map((id) => id.trim()).filter(Boolean))].sort();
+  if (totalAmount <= 0 || uniqueIds.length === 0) return {};
+  const each = Math.floor(totalAmount / uniqueIds.length);
+  if (each <= 0) return {};
+  return Object.fromEntries(uniqueIds.map((id) => [id, each]));
+}
+
 async function ensureBaseCurrency(guildId: string, queryable: Queryable = pool) {
   const current = await queryable.query<CurrencyRow>(
     `SELECT id, name, symbol, exchange_value, deposit_rate, loan_rate, is_base, active
@@ -124,8 +147,39 @@ async function ensureBaseCurrency(guildId: string, queryable: Queryable = pool) 
   return result.rows[0];
 }
 
+async function ensureCoinCurrency(
+  guildId: string,
+  queryable: Queryable = pool,
+  lock = false,
+) {
+  const current = await queryable.query<CurrencyRow>(
+    `SELECT id, name, symbol, exchange_value, deposit_rate, loan_rate, is_base, active
+       FROM bank_currencies
+      WHERE guild_id = $1
+        AND active = true
+        AND (lower(name) IN ('coin', '코인') OR upper(symbol) = 'COIN')
+      ORDER BY CASE WHEN lower(name) = 'coin' THEN 0 ELSE 1 END
+      LIMIT 1${lock ? " FOR UPDATE" : ""}`,
+    [guildId],
+  );
+  if (current.rows[0]) return current.rows[0];
+
+  const result = await queryable.query<CurrencyRow>(
+    `INSERT INTO bank_currencies
+       (guild_id, name, symbol, exchange_value, deposit_rate, loan_rate, is_base, active)
+     VALUES ($1, $2, $3, $4, 0, 0, false, true)
+     ON CONFLICT (guild_id, name)
+     DO UPDATE SET active = true, exchange_value = $4, symbol = $3
+     RETURNING id, name, symbol, exchange_value, deposit_rate, loan_rate, is_base, active`,
+    [guildId, COIN_CURRENCY_NAME, COIN_CURRENCY_SYMBOL, COIN_EXCHANGE_VALUE],
+  );
+  return result.rows[0];
+}
+
 export async function ensureGuild(guildId: string) {
-  return ensureBaseCurrency(guildId);
+  const base = await ensureBaseCurrency(guildId);
+  await ensureCoinCurrency(guildId);
+  return base;
 }
 
 async function getCurrency(
@@ -137,7 +191,14 @@ async function getCurrency(
   const result = await queryable.query<CurrencyRow>(
     `SELECT id, name, symbol, exchange_value, deposit_rate, loan_rate, is_base, active
        FROM bank_currencies
-      WHERE guild_id = $1 AND lower(name) = lower($2) AND active = true
+      WHERE guild_id = $1
+        AND active = true
+        AND (
+          lower(name) = lower($2)
+          OR upper(symbol) = upper($2)
+          OR (lower($2) IN ('coin', '코인') AND lower(name) IN ('coin', '코인'))
+        )
+      ORDER BY CASE WHEN lower(name) = lower($2) THEN 0 ELSE 1 END
       LIMIT 1${lock ? " FOR UPDATE" : ""}`,
     [guildId, name],
   );
@@ -939,6 +1000,13 @@ export async function removeCurrency(guildId: string, name: string) {
   return inTransaction(async (client) => {
     const selected = await getCurrency(guildId, name, client, true);
     if (selected.is_base) throw new Error("기본재화는 삭제할 수 없습니다.");
+    if (
+      selected.name.toLowerCase() === "coin" ||
+      selected.name === "코인" ||
+      selected.symbol.toUpperCase() === "COIN"
+    ) {
+      throw new Error("COIN 재화는 주식·도박 거래 통화이므로 사용 중지할 수 없습니다.");
+    }
     const inUse = await client.query(
       `SELECT 1 FROM bank_balances WHERE currency_id = $1
          AND (wallet <> 0 OR deposit <> 0)
@@ -1734,7 +1802,7 @@ async function cancelUserOrders(
   accountId: number,
   stockId?: number,
 ) {
-  const base = await baseCurrency(guildId, client);
+  const coin = await ensureCoinCurrency(guildId, client);
   const orders = await client.query<{
     id: number;
     side: string;
@@ -1757,7 +1825,7 @@ async function cancelUserOrders(
          VALUES ($1, $2, $3)
          ON CONFLICT (account_id, currency_id)
          DO UPDATE SET wallet = bank_balances.wallet + EXCLUDED.wallet`,
-        [accountId, base.id, refund],
+        [accountId, coin.id, refund],
       );
     }
     await client.query(
@@ -1797,6 +1865,7 @@ export async function placeOrder(
   side: "buy" | "sell",
   quantity: number,
   limitPrice: number,
+  gameManagerUserIds: string[] = [],
 ) {
   if (kstMinuteOfDay() >= 1230 && kstMinuteOfDay() < 1260) {
     throw new Error("20:30~21:00 시세 산정 시간에는 주문할 수 없습니다.");
@@ -1804,22 +1873,22 @@ export async function placeOrder(
   return inTransaction(async (client) => {
     const account = await getAccount(guildId, discordUserId, client, true);
     const stock = await findStock(guildId, stockName, client, true);
-    const base = await baseCurrency(guildId, client);
+    const coin = await ensureCoinCurrency(guildId, client, true);
     if (side === "buy") {
       const cost = quantity * limitPrice;
       if (!Number.isSafeInteger(cost)) throw new Error("주문 금액이 너무 큽니다.");
-      await ensureBalance(account.id, base.id, client);
+      await ensureBalance(account.id, coin.id, client);
       const balance = await client.query<{ wallet: string }>(
         `SELECT wallet FROM bank_balances
           WHERE account_id = $1 AND currency_id = $2 FOR UPDATE`,
-        [account.id, base.id],
+        [account.id, coin.id],
       );
       if (Number(balance.rows[0].wallet) < cost) {
-        throw new Error("주문 금액을 지갑에서 확보할 수 없습니다.");
+        throw new Error("주문 금액(COIN)을 지갑에서 확보할 수 없습니다.");
       }
       await client.query(
         `UPDATE bank_balances SET wallet = wallet - $1 WHERE account_id = $2 AND currency_id = $3`,
-        [cost, account.id, base.id],
+        [cost, account.id, coin.id],
       );
     } else {
       const holding = await client.query<{ shares: number }>(
@@ -1879,7 +1948,7 @@ export async function placeOrder(
         await client.query(
           `UPDATE bank_balances SET wallet = wallet + $1
             WHERE account_id = $2 AND currency_id = $3`,
-          [fill * (limitPrice - executionPrice), account.id, base.id],
+          [fill * (limitPrice - executionPrice), account.id, coin.id],
         );
       }
       await client.query(
@@ -1887,8 +1956,27 @@ export async function placeOrder(
          VALUES ($1, $2, $3)
          ON CONFLICT (account_id, currency_id)
          DO UPDATE SET wallet = bank_balances.wallet + EXCLUDED.wallet`,
-        [sellerId, base.id, gross - fee],
+        [sellerId, coin.id, gross - fee],
       );
+      const managerPool = calculateGameManagerFeePool(fee);
+      const managerShares = splitEqualShares(managerPool, gameManagerUserIds);
+      for (const [managerUserId, share] of Object.entries(managerShares)) {
+        const managerAcct = await getOrCreateAccount(guildId, managerUserId, client);
+        await ensureBalance(managerAcct.id, coin.id, client);
+        await client.query(
+          `UPDATE bank_balances SET wallet = wallet + $1 WHERE account_id = $2 AND currency_id = $3`,
+          [share, managerAcct.id, coin.id],
+        );
+        await recordTransaction(client, {
+          guildId,
+          type: "game_manager_fee_share",
+          targetId: managerAcct.id,
+          currencyId: coin.id,
+          amount: share,
+          description: `게임 매니저 수수료 분배 (${stock.name} 매도)`,
+          metadata: { stockId: stock.id, grossFee: fee, managerPool },
+        });
+      }
       await client.query(
         `INSERT INTO bank_stock_holdings (stock_id, account_id, shares)
          VALUES ($1, $2, $3)
@@ -1906,21 +1994,21 @@ export async function placeOrder(
             SET remaining = remaining - $1,
                 status = CASE WHEN remaining - $1 = 0 THEN 'filled' ELSE 'partial' END
           WHERE id = $2`,
-        [fill, resting.id, fill],
+        [fill, resting.id],
       );
       await client.query(
         `INSERT INTO bank_stock_trades
            (guild_id, stock_id, buyer_account_id, seller_account_id, currency_id,
             shares, execution_price, gross_amount, fee)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [guildId, stock.id, buyerId, sellerId, base.id, fill, executionPrice, gross, fee],
+        [guildId, stock.id, buyerId, sellerId, coin.id, fill, executionPrice, gross, fee],
       );
       await recordTransaction(client, {
         guildId,
         type: "stock_buy",
         actorId: buyerId,
         targetId: sellerId,
-        currencyId: base.id,
+        currencyId: coin.id,
         amount: gross,
         description: `${stock.name} ${fill}주 매수`,
         metadata: { stockId: stock.id, shares: fill, price: executionPrice },
@@ -1930,7 +2018,7 @@ export async function placeOrder(
         type: "stock_sell",
         actorId: sellerId,
         targetId: buyerId,
-        currencyId: base.id,
+        currencyId: coin.id,
         amount: gross - fee,
         fee,
         description: `${stock.name} ${fill}주 매도`,
@@ -1983,14 +2071,14 @@ export async function cancelOrder(
     const order = result.rows[0];
     if (!order) throw new Error("취소할 수 있는 본인 주문이 없습니다.");
     if (order.side === "buy") {
-      const base = await baseCurrency(guildId, client);
+      const coin = await ensureCoinCurrency(guildId, client);
       const refund = order.remaining * order.limit_price;
       await client.query(
         `INSERT INTO bank_balances (account_id, currency_id, wallet)
          VALUES ($1, $2, $3)
          ON CONFLICT (account_id, currency_id)
          DO UPDATE SET wallet = bank_balances.wallet + EXCLUDED.wallet`,
-        [account.id, base.id, refund],
+        [account.id, coin.id, refund],
       );
     }
     await client.query(

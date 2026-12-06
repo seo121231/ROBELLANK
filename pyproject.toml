@@ -1,5 +1,5 @@
 [project]
-name = "repl-nix-workspace"
+name = "robellank-bankbot"
 version = "0.1.0"
 description = "ROBELLANK Discord bank and guild stock bot"
 requires-python = ">=3.11"

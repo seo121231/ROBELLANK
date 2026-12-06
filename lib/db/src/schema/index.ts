@@ -173,6 +173,7 @@ export const bpGoStopSessions = pgTable(
       .default("0"),
     rounds: integer("rounds").notNull().default(0),
     status: text("status").notNull().default("active"),
+    currencyCode: text("currency_code").notNull().default("coin"),
     createdAt: createdAt(),
     updatedAt: createdAt(),
   },
@@ -249,6 +250,7 @@ export const loans = pgTable(
     creditOverduePenaltyApplied: boolean("credit_overdue_penalty_applied")
       .notNull()
       .default(false),
+    creditOverdueStage: integer("credit_overdue_stage").notNull().default(0),
     dueAt: timestamp("due_at", { withTimezone: true }),
     extensionCount: integer("extension_count").notNull().default(0),
     createdAt: createdAt(),
@@ -805,6 +807,22 @@ export const interestRuns = pgTable(
   },
   (table) => [
     uniqueIndex("bank_interest_runs_guild_date_uq").on(
+      table.guildId,
+      table.runDate,
+    ),
+  ],
+);
+
+export const weeklyPayrollRuns = pgTable(
+  "bank_weekly_payroll_runs",
+  {
+    id: serial("id").primaryKey(),
+    guildId: text("guild_id").notNull(),
+    runDate: text("run_date").notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("bank_weekly_payroll_runs_guild_date_uq").on(
       table.guildId,
       table.runDate,
     ),

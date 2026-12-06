@@ -490,7 +490,7 @@ export const commands = [
         .addIntegerOption((option) =>
           option
             .setName("limit_price")
-            .setDescription("주당 최대 매수가 (기본재화)")
+            .setDescription("주당 최대 매수가 (COIN)")
             .setRequired(true)
             .setMinValue(1)
             .setMaxValue(2_147_483_647),
@@ -512,7 +512,7 @@ export const commands = [
         .addIntegerOption((option) =>
           option
             .setName("limit_price")
-            .setDescription("주당 최소 매도가 (기본재화)")
+            .setDescription("주당 최소 매도가 (COIN)")
             .setRequired(true)
             .setMinValue(1)
             .setMaxValue(2_147_483_647),
@@ -681,7 +681,7 @@ export const commands = [
         .addIntegerOption((option) =>
           option
             .setName("price")
-            .setDescription("기준 주가 (기본재화)")
+            .setDescription("기준 주가 (COIN)")
             .setRequired(true)
             .setMinValue(1)
             .setMaxValue(2_147_483_647),

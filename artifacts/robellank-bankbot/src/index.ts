@@ -911,7 +911,7 @@ async function handleStock(interaction: ChatInputCommandInteraction) {
         {
           name: "현재 기준가",
           value:
-            `${format(stock.current_price)} 기본재화` +
+            `${format(stock.current_price)} COIN` +
             (evaluation ? ` · ${signed(evaluation.change_percent)}%` : ""),
           inline: true,
         },
@@ -919,7 +919,7 @@ async function handleStock(interaction: ChatInputCommandInteraction) {
           name: "발행·유통 규모",
           value:
             `${format(stock.total_shares)}주\n` +
-            `시가총액 ${format(stock.market_cap)} 기본재화`,
+            `시가총액 ${format(stock.market_cap)} COIN`,
           inline: true,
         },
         {
@@ -952,6 +952,15 @@ async function handleStock(interaction: ChatInputCommandInteraction) {
       );
     await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
   } else if (subcommand === "buy" || subcommand === "sell") {
+    const managerIds = interaction.guild
+      ? interaction.guild.members.cache
+          .filter(
+            (member) =>
+              !member.user.bot &&
+              member.roles.cache.has(store.GAME_MANAGER_ROLE_ID),
+          )
+          .map((member) => member.id)
+      : [];
     const result = await store.placeOrder(
       guildId,
       interaction.user.id,
@@ -959,6 +968,7 @@ async function handleStock(interaction: ChatInputCommandInteraction) {
       subcommand,
       interaction.options.getInteger("shares", true),
       interaction.options.getInteger("limit_price", true),
+      managerIds,
     );
     const message =
       `**${result.stock.name}** 주문 #${result.orderId} · ${subcommand === "buy" ? "매수" : "매도"} ${format(interaction.options.getInteger("shares", true))}주\n` +

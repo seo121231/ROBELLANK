@@ -1,6 +1,4 @@
 export const CREDIT_ADJUSTMENTS = [
-  { key: "savings_maturity", label: "적금 만기 유지 (+2점)", delta: 2 },
-  { key: "savings_early", label: "적금 중도 해지 (-1점)", delta: -1 },
   { key: "collateral_on_time", label: "담보대출 기한 내 상환 (+3점)", delta: 3 },
   { key: "collateral_early", label: "담보대출 조기 상환 추가 (+1점)", delta: 1 },
   { key: "collateral_overdue", label: "담보대출 연체 (-5점)", delta: -5 },
@@ -11,7 +9,7 @@ export const CREDIT_ADJUSTMENTS = [
   { key: "rule_violation", label: "은행 규칙 위반 (-3점)", delta: -3 },
   { key: "false_application", label: "허위 신청·인증 (-10점)", delta: -10 },
   { key: "rule_abuse", label: "규칙 악용 (-5점)", delta: -5 },
-  { key: "fraud", label: "사기 행위 (-20점)", delta: -20 },
+  { key: "fraud", label: "사기 행위 (-25점)", delta: -25 },
   {
     key: "punishment_evasion",
     label: "처벌 회피 시도 (-15점 · 타임아웃 별도)",
